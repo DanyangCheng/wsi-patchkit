@@ -56,6 +56,7 @@ async def login(client, **kwargs):
 async def test_all_data_and_schema_routes_require_session(secured):
     for path in (
         "/api/slides",
+        "/api/slide-events",
         "/api/crops",
         "/api/crops/x.png/image",
         "/api/crops/x.png/thumbnail",

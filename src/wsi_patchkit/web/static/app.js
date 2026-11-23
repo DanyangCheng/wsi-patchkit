@@ -1174,7 +1174,34 @@
     }
   }
 
+  let slideEventSource = null;
+  let slideRefreshRunning = false;
+  let slideRefreshRequested = false;
+  let slideRefreshRetry = null;
+
   async function refreshSlides() {
+    slideRefreshRequested = true;
+    if (slideRefreshRunning) return;
+    slideRefreshRunning = true;
+    try {
+      while (slideRefreshRequested) {
+        slideRefreshRequested = false;
+        window.clearTimeout(slideRefreshRetry);
+        slideRefreshRetry = null;
+        await updateSlideList();
+      }
+    } finally {
+      slideRefreshRunning = false;
+    }
+  }
+
+  function connectSlideEvents() {
+    if (slideEventSource) return;
+    slideEventSource = new window.EventSource("/api/slide-events");
+    slideEventSource.addEventListener("slides-changed", refreshSlides);
+  }
+
+  async function updateSlideList() {
     try {
       const response = await fetch("/api/slides", { cache: "no-store" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1183,7 +1210,8 @@
       const previous = [...slides.keys()];
       if (ids.length === previous.length && ids.every((id, index) => (
         id === previous[index] &&
-        records[index].has_predictions === slides.get(id)?.has_predictions
+        records[index].has_predictions === slides.get(id)?.has_predictions &&
+        records[index].path === slides.get(id)?.path
       ))) {
         return;
       }
@@ -1208,6 +1236,7 @@
       }
     } catch (error) {
       console.warn("无法刷新切片列表", error);
+      slideRefreshRetry = window.setTimeout(refreshSlides, 2000);
     }
   }
 
@@ -1440,10 +1469,16 @@
       else if (requested) showStatus("目标切片不存在或没有访问权限，请选择其他切片");
       else if (records.length) openSlide(records[0].id);
       else showStatus("切片列表为空");
-      window.setInterval(refreshSlides, 5000);
     } catch (error) {
       showStatus(`无法读取切片列表：${error.message}`);
     }
+    connectSlideEvents();
+    window.addEventListener("pagehide", () => {
+      slideEventSource?.close();
+      slideEventSource = null;
+      window.clearTimeout(slideRefreshRetry);
+    });
+    window.addEventListener("pageshow", connectSlideEvents);
   }
 
   window.addEventListener("DOMContentLoaded", initialize);

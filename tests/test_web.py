@@ -43,6 +43,16 @@ def _write_slide(path: Path) -> None:
     )
 
 
+async def _wait_for_slides(client, expected: set[str]) -> list[dict]:
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        records = (await client.get("/api/slides")).json()
+        if {record["id"] for record in records} == expected:
+            return records
+        await asyncio.sleep(0.05)
+    pytest.fail(f"slide list did not converge to {expected}: {records}")
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "filename,mode,size,expected_size",
@@ -185,20 +195,18 @@ async def test_slide_directory_hot_scan_adds_and_removes_stable_files(
         assert (await client.get("/api/slides")).json() == []
         first = tmp_path / "first.tif"
         _write_slide(first)
-        assert (await client.get("/api/slides")).json() == []
-        assert (await client.get("/api/slides")).json() == [
+        assert await _wait_for_slides(client, {"first.tif"}) == [
             {"id": "first.tif", "path": "first.tif", "has_predictions": False}
         ]
         assert (await client.get("/api/slides/first.tif")).status_code == 200
         first.unlink()
-        assert (await client.get("/api/slides")).json() == []
+        await _wait_for_slides(client, set())
         assert (await client.get("/api/slides/first.tif")).status_code == 404
         nested = tmp_path / "group" / "nested"
         nested.mkdir(parents=True)
         second = nested / "second.tif"
         _write_slide(second)
-        assert (await client.get("/api/slides")).json() == []
-        assert (await client.get("/api/slides")).json() == [
+        assert await _wait_for_slides(client, {"group_nested_second.tif"}) == [
             {
                 "id": "group_nested_second.tif",
                 "path": "group/nested/second.tif",
@@ -928,10 +936,10 @@ async def test_directory_scan_does_not_block_tile_or_metadata_work(
     release = threading.Event()
     original = scanner.refresh
 
-    def blocked_scan():
+    def blocked_scan(**kwargs):
         started.set()
         release.wait(timeout=3)
-        return original()
+        return original(**kwargs)
 
     monkeypatch.setattr(scanner, "refresh", blocked_scan)
     app = create_app(
@@ -948,13 +956,14 @@ async def test_directory_scan_does_not_block_tile_or_metadata_work(
             base_url="http://testserver",
         ) as client,
     ):
-        listing = asyncio.create_task(client.get("/api/slides"))
         try:
-            for _ in range(100):
+            for _ in range(200):
                 if started.is_set():
                     break
                 await asyncio.sleep(0.01)
             assert started.is_set()
+            listing = await asyncio.wait_for(client.get("/api/slides"), timeout=1)
+            assert listing.status_code == 200
             tile = await asyncio.wait_for(
                 client.get(
                     "/iiif/3/slide.tif/0,0,8,8/8,8/0/default.png",
@@ -962,10 +971,8 @@ async def test_directory_scan_does_not_block_tile_or_metadata_work(
                 timeout=1,
             )
             assert tile.status_code == 200
-            assert not listing.done()
         finally:
             release.set()
-            await listing
 
 
 @pytest.mark.anyio

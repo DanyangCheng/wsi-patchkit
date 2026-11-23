@@ -27,7 +27,13 @@ if TYPE_CHECKING:
 
 try:
     from fastapi import FastAPI, HTTPException, Request
-    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+    from fastapi.responses import (
+        FileResponse,
+        HTMLResponse,
+        JSONResponse,
+        Response,
+        StreamingResponse,
+    )
     from starlette.background import BackgroundTask
 except ImportError as error:  # pragma: no cover - exercised without the web extra
     raise ImportError(
@@ -47,6 +53,11 @@ from .heatmaps import HeatmapOverlay, HeatmapStyle
 from .overlays import RGBA, IndexedOverlay, OverlayRegistry, OverlayRenderer
 from .personal_store import PersonalStore
 from .registry import SlideRegistry, SlideSource, valid_public_id
+from .slide_events import (
+    SlideEvents,
+    SlideMutationNotifications,
+    watch_slide_directories,
+)
 from .workers import TileWorkerPool
 
 _STATIC_DIR = Path(__file__).with_name("static")
@@ -317,6 +328,8 @@ def create_app(
     initial_slides = dict(slides)
     uploaded_sources: dict[str, SlideSource] = {}
     scanned_sources: dict[Path, SlideSource] = {}
+    relative_paths = slide_scanner.relative_paths() if slide_scanner is not None else {}
+    slide_events = SlideEvents()
     for path in sorted(upload_directory.iterdir()) if upload_directory.is_dir() else ():
         if (
             path.name.startswith(".upload-")
@@ -396,9 +409,18 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        watcher = (
+            asyncio.create_task(watch_slide_directories(slide_scanner, refresh_slides))
+            if slide_scanner is not None and slide_scanner.directories
+            else None
+        )
         try:
             yield
         finally:
+            if watcher is not None:
+                watcher.cancel()
+                with suppress(asyncio.CancelledError):
+                    await watcher
             if auth is not None:
                 app.state.auth_store.close()
             crop_jobs.close()
@@ -413,6 +435,7 @@ def create_app(
 
     app = FastAPI(title="wsi-patchkit viewer", lifespan=lifespan)
     install_auth(app, auth)
+    app.add_middleware(SlideMutationNotifications, events=slide_events)
     file_access = None
     if auth is not None:
         file_access = FileAccess(
@@ -488,14 +511,25 @@ def create_app(
         assert slide_scanner is not None
         snapshot = {}
         sources = {}
-        for slide_id, path in slide_scanner.refresh().items():
+        for slide_id, path in slide_scanner.refresh(force=True).items():
             source = scanned_sources.get(path)
             if source is None:
                 source = SlideSource(path)
             sources[path] = source
             snapshot[slide_id] = source
         scanned_sources = sources
-        return snapshot, slide_scanner.relative_paths()
+        return snapshot, slide_scanner.relative_paths(), slide_scanner.pending
+
+    async def refresh_slides() -> bool:
+        nonlocal relative_paths
+        scanned, paths, pending = await discovery_workers.run(scan_slides)
+        previous = dict(registry)
+        publish_slides(scanned)
+        changed = dict(registry) != previous or paths != relative_paths
+        relative_paths = paths
+        if changed:
+            slide_events.notify()
+        return pending
 
     def metadata_for(slide_id: str) -> tuple[SlideSource, SlideMetadata]:
         source = source_for(slide_id)
@@ -847,18 +881,19 @@ def create_app(
             ) from error
         return {"filename": filename, "deleted": True}
 
+    @app.get("/api/slide-events", name="slide_events")
+    async def slide_event_stream() -> StreamingResponse:
+        return StreamingResponse(
+            slide_events.stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
+        )
+
     @app.get("/api/slides", name="list_slides")
     async def list_slides(request: Request) -> list[dict[str, object]]:
         load_private_uploads()
         if file_access is not None:
             file_access.refresh_groups()
-        relative_paths: dict[str, str] = {}
-        if slide_scanner is not None:
-            try:
-                scanned, relative_paths = await discovery_workers.run(scan_slides)
-                publish_slides(scanned)
-            except (OSError, ValueError):
-                _LOGGER.exception("Unable to refresh slide directories")
         # Keep directory browsing responsive even for large collections. Reading
         # WSI metadata can be expensive, so defer it until a slide is selected.
         records = []

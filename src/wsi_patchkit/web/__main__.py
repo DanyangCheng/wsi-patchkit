@@ -115,6 +115,8 @@ class SlideDirectoryScanner:
         self._lock = threading.Lock()
         self._last_scan = 0.0
         self._signatures: dict[Path, tuple[int, int]] = {}
+        self._observed_at: dict[Path, float] = {}
+        self.pending = False
         self._known_ids: dict[Path, str] = {}
         self._slides: dict[str, Path] = dict(self.explicit)
         self._relative_paths: dict[str, str] = {}
@@ -153,12 +155,19 @@ class SlideDirectoryScanner:
                     paths.append((directory, path))
 
             slides = dict(self.explicit)
+            observed_at = {}
+            self.pending = False
             relative_paths: dict[str, str] = {}
             used = set(slides) | set(self._known_ids.values())
             for directory, path in paths:
                 if path in self.explicit.values():
                     continue
-                if not initial and signatures[path] != self._signatures.get(path):
+                changed = signatures[path] != self._signatures.get(path)
+                observed_at[path] = self._observed_at.get(path, now - self.interval)
+                if changed and not initial:
+                    observed_at[path] = now
+                if not initial and (changed or now - observed_at[path] < self.interval):
+                    self.pending = True
                     continue
                 slide_id = self._known_ids.get(path)
                 if slide_id is None:
@@ -168,6 +177,7 @@ class SlideDirectoryScanner:
                 slides[slide_id] = path
                 relative_paths[slide_id] = path.relative_to(directory).as_posix()
             self._signatures = signatures
+            self._observed_at = observed_at
             self._slides = slides
             self._relative_paths = relative_paths
             return dict(slides)
@@ -304,7 +314,7 @@ def main() -> None:
         "--scan-interval",
         default=5.0,
         type=float,
-        help="minimum directory rescan interval in seconds (default: 5)",
+        help="file stability interval before publishing directory changes (default: 5)",
     )
     parser.add_argument(
         "--debug-render",

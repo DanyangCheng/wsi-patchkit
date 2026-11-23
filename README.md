@@ -313,11 +313,16 @@ Use the same `-f` options when stopping the service. The base Compose file alone
 binds to loopback port 8081 for local testing; HTTP requires the cookie setting
 described in the deployment guide.
 
-The slide directory is rescanned when the browser polls the slide list (every
-5 seconds). New files appear after two scans with unchanged size and modification
-time, so copy large files under a temporary name and rename them after the copy
-finishes. Removed files disappear from the list. The viewer can start with an
-empty slide directory and will open the first slide when one appears.
+The backend watches slide directories recursively for filesystem changes and
+notifies browsers through SSE at `/api/slide-events`. Browsers refresh their
+permission-filtered slide list on notification and after reconnecting. New or
+modified files appear once their size and modification time stay unchanged for
+`--scan-interval` seconds (default: 5). Copy large files under a temporary name
+and rename them after the copy finishes. Removed files disappear from the list.
+The viewer can start with an empty slide directory and will open the first slide
+when one appears. Uploads and recycle-bin changes also notify connected viewers.
+For mounts that require filesystem polling, set `WATCHFILES_FORCE_POLLING=true`
+on the backend process.
 
 Host paths, the published port, and worker counts can be changed without
 editing `compose.yaml`:
@@ -559,8 +564,9 @@ Docker stores index databases in `/data/cache/kfb-index`, backed by a persistent
 writable volume in Compose.
 
 Directory scanning, metadata, and tile rendering use separate work queues.
-`--scan-interval` sets the minimum rescan interval (default: 5 seconds); browser
-polling still happens every 5 seconds. Rendering queues apply backpressure,
+`--scan-interval` sets the file stability interval (default: 5 seconds).
+Directory scans run on filesystem changes and while files await stability.
+Rendering queues apply backpressure,
 and disconnected clients cancel work that has not started. The browser limits
 tile requests to four, clears unstarted jobs when the viewport changes, and
 retains at most 128 image-cache entries. Already-running synchronous reads
