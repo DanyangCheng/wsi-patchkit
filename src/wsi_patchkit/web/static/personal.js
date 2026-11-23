@@ -8,7 +8,7 @@
   let jobCursor = null, jobNext = null, jobPrevious = [], jobSequence = 0;
   const panelScrollPositions = new Map();
   let currentPanel = null;
-  let detailSequence = 0, busyRefresh = false;
+  let detailSequence = 0, busyRefresh = false, downloadingCrops = false;
   const activeUploads = new Map();
   const uploadMessages = new Map();
   function node(tag, content, className) {
@@ -216,7 +216,8 @@
     $("#selection-count").textContent = `共 ${crops.length} 张 · 已选 ${selected.size} 张`;
     $("#select-all").checked = visible.length > 0 && count === visible.length;
     $("#select-all").indeterminate = count > 0 && count < visible.length;
-    $("#download-crop-labels").disabled = $("#download-crops").disabled = $("#delete-crops").disabled = selected.size === 0;
+    $("#download-crop-labels").disabled = $("#download-crops").disabled = selected.size === 0 || downloadingCrops;
+    $("#delete-crops").disabled = selected.size === 0 || downloadingCrops;
   }
   async function downloadResponse(response, filename) {
     if (!response.ok) { const result = await response.json(); throw new Error(result.detail || "下载失败"); }
@@ -323,14 +324,37 @@
   $("#crops-search").addEventListener("input", renderCrops);
   $("#select-all").addEventListener("change", e => { for (const r of visibleCrops()) e.target.checked ? selected.add(r.filename) : selected.delete(r.filename); renderCrops(); });
   async function downloadCropPackage(labels) {
-    await downloadResponse(await fetch("/api/crops/batch-download", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filenames: [...selected], include_images: !labels,
-        label_format: labels ? window.patchkitExports.format() : "none" }),
-    }), labels ? "wsi-patchkit-annotations.zip" : "wsi-patchkit-images.zip");
+    if (downloadingCrops || !selected.size) return;
+    const filenames = [...selected];
+    const labelFormat = labels ? window.patchkitExports.format() : "none";
+    downloadingCrops = true; selectionInfo();
+    status("正在核对裁剪文件…", false, "#crop-download-status");
+    try {
+      crops = await api("/api/crops");
+      const available = new Set(crops.map(crop => crop.filename));
+      const missing = filenames.filter(filename => !available.has(filename));
+      renderCrops();
+      if (missing.length) throw new Error(`以下裁剪已不存在或无法访问，已清除失效选择：${missing.join("、")}。请重新选择后下载。`);
+      status("正在打包，请稍候…", false, "#crop-download-status");
+      const response = await fetch("/api/crops/batch-download", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filenames, include_images: !labels, label_format: labelFormat }),
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        const detail = result.detail;
+        if (response.status === 404 && detail === "unknown crop") throw new Error("所选裁剪文件不存在或当前账号无法访问，请刷新列表后重新选择。");
+        if (response.status === 404 && detail === "Not Found") throw new Error("下载接口不存在，请更新并重启服务后刷新页面。");
+        throw new Error(typeof detail === "string" ? detail : `下载失败（HTTP ${response.status}）`);
+      }
+      await downloadResponse(response, labels ? "wsi-patchkit-annotations.zip" : "wsi-patchkit-images.zip");
+      status("已开始下载。", false, "#crop-download-status");
+    } catch (error) {
+      status(`下载失败：${error.message}`, true, "#crop-download-status");
+    } finally { downloadingCrops = false; selectionInfo(); }
   }
-  $("#download-crops").addEventListener("click", () => run(() => downloadCropPackage(false)));
-  $("#download-crop-labels").addEventListener("click", () => run(() => downloadCropPackage(true)));
+  $("#download-crops").addEventListener("click", () => downloadCropPackage(false));
+  $("#download-crop-labels").addEventListener("click", () => downloadCropPackage(true));
   $("#download-manifest").addEventListener("click", () => run(async () => {
     const manifest = await api("/api/personal/manifest");
     if (selected.size) manifest.crops = manifest.crops.filter(j => selected.has(j.filename));

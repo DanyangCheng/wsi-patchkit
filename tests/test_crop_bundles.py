@@ -279,6 +279,14 @@ async def test_bundle_masks_metadata_export_and_delete(tmp_path, target_mpp, siz
         )
         assert response.status_code == 400
 
+        response = await client.post(
+            "/api/crops/batch-download",
+            json={"filenames": ["sample.png", "missing.png"], "label_format": "none"},
+        )
+        assert response.status_code == 404
+        assert "missing.png" in response.json()["detail"]
+        assert not list(output.glob(".crop-download-*"))
+
         def custom(bundle, archive):
             archive.writestr(
                 bundle.labels.name + "/custom.txt",

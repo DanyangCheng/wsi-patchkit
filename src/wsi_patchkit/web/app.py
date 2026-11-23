@@ -598,7 +598,17 @@ def create_app(
             raise HTTPException(status_code=400, detail="invalid crop filename")
         filenames = list(dict.fromkeys(value))
         for filename in filenames:
-            saved_crop_path(filename, owner)
+            try:
+                saved_crop_path(filename, owner)
+            except HTTPException as error:
+                if error.status_code != 404:
+                    raise
+                _LOGGER.warning(
+                    "Requested crop unavailable: filename=%r owner=%r", filename, owner
+                )
+                raise HTTPException(
+                    404, f"裁剪文件不可用：{filename}。请刷新列表后重新选择。"
+                ) from error
         return filenames
 
     def create_crop_archive(

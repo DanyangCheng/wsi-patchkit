@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>个人工作台 · WSI PatchKit</title>
   <link rel="stylesheet" href="/static/personal.css?v=4">
-  <script src="/static/auth.js" defer></script><script src="/static/crop-exports.js?v=2" defer></script><script src="/static/personal.js?v=8" defer></script>
+  <script src="/static/auth.js" defer></script><script src="/static/crop-exports.js?v=2" defer></script><script src="/static/personal.js?v=9" defer></script>
 </head>
 <body>
 <header class="topbar">
@@ -49,6 +49,7 @@
         <button id="download-manifest" class="secondary">导出坐标清单</button>
         <button id="delete-crops" class="danger">删除所选</button>
       </div>
+      <p id="crop-download-status" role="status" aria-live="polite"></p>
       <p id="selection-count" class="muted"></p><div id="crops-grid" class="card-grid"></div>
     </section>
     <section data-panel="trash" hidden><div class="panel"><h2>切片回收站</h2><div id="trash-list"></div></div></section>

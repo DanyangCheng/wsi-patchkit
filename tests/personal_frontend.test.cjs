@@ -42,7 +42,7 @@ class Element {
   remove() { this.parent.children = this.parent.children.filter(c => c !== this); }
 }
 
-function screen({ jobRecords = [], source = null, slideRecords = [] } = {}) {
+function screen({ jobRecords = [], source = null, slideRecords = [], downloadError = null } = {}) {
   const controls = new Map(), panels = [], tabs = [], downloads = [], requests = [];
   for (const match of html.matchAll(/<([a-z][\w-]*)\b([^>]*)>/gi)) {
     const [, tag, attrs] = match, node = new Element(tag);
@@ -82,7 +82,7 @@ function screen({ jobRecords = [], source = null, slideRecords = [] } = {}) {
     confirm: () => true, setInterval() {}, setTimeout() {},
     async fetch(endpoint, options = {}) {
       requests.push({ endpoint, options });
-      if (endpoint === "/api/crops/batch-download") return new Response("test archive");
+      if (endpoint === "/api/crops/batch-download") return downloadError ? Response.json({detail: downloadError}, {status: 404}) : new Response("test archive");
       if (endpoint === "/api/crops/batch-delete") {
         const { filenames } = JSON.parse(options.body);
         crops = crops.filter(c => !filenames.includes(c.filename));
@@ -112,7 +112,7 @@ function screen({ jobRecords = [], source = null, slideRecords = [] } = {}) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(staticDir, "crop-exports.js"), "utf8"), sandbox);
   vm.runInNewContext(script, sandbox);
-  return { controls, panels, downloads, requests };
+  return { controls, panels, downloads, requests, removeCrop(filename) { crops = crops.filter(crop => crop.filename !== filename); } };
 }
 
 async function settle() {
@@ -235,5 +235,35 @@ test("details explain missing or unavailable sources without retaining a previou
     assert.equal(get("#crop-locate-source").hidden, true);
     assert.equal(get("#crop-locate-source").href, undefined);
     assert.match(get("#crop-source-status").textContent, source ? /当前不可访问/ : /未记录来源坐标/);
+  }
+});
+
+
+test("downloads clear stale selections and explain which crop is unavailable", async () => {
+  const page = screen(), get = selector => page.controls.get(selector);
+  await settle();
+  get("#select-all").checked = true;
+  await get("#select-all").dispatch("change");
+  page.removeCrop("alpha.png");
+  await get("#download-crops").dispatch("click");
+  assert.equal(page.requests.some(r => r.endpoint === "/api/crops/batch-download"), false);
+  assert.match(get("#crop-download-status").textContent, /alpha.png/);
+  assert.match(get("#crop-download-status").textContent, /已清除失效选择/);
+  assert.match(get("#selection-count").textContent, /已选 1 张/);
+  assert.equal(get("#download-crops").disabled, false);
+  assert.equal(page.downloads.length, 0);
+});
+
+test("download 404 errors are shown next to the controls and allow retry", async () => {
+  for (const [detail, message] of [["unknown crop", /文件不存在/], ["Not Found", /接口不存在/], ["裁剪文件不可用：alpha.png", /alpha.png/]]) {
+    const page = screen({downloadError: detail}), get = selector => page.controls.get(selector);
+    await settle();
+    get("#select-all").checked = true;
+    await get("#select-all").dispatch("change");
+    await get("#download-crop-labels").dispatch("click");
+    assert.match(get("#crop-download-status").textContent, message);
+    assert.equal(get("#download-crops").disabled, false);
+    assert.equal(get("#download-crop-labels").disabled, false);
+    assert.equal(page.downloads.length, 0);
   }
 });
