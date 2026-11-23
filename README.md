@@ -376,6 +376,22 @@ app = create_app(
 )
 ```
 
+### Continuous heatmap overlays
+
+The viewer supports floating-point scalar heatmaps in WSI physical coordinates.
+Upstream manifests define the quantity, unit, raster MPP/origin, a fixed value
+range, linear or logarithmic normalization, and explicit RGBA color stops.
+The layer panel shows a continuous color legend and lets users adjust opacity,
+visibility and value limits, or restore upstream defaults. Nonfinite values,
+coverage holes and areas outside fragments are transparent. Zooming and panning
+preserve the selected value range.
+
+Register `wsi-patchkit-heatmap/v1` manifests through `--overlay` or discover
+`prediction.json` files through `--overlay-root`, alongside indexed and detection
+layers. See the [upstream heatmap delivery contract](docs/HEATMAP_PREDICTION_CONTRACT.md)
+for a complete manifest, TIFF export example, coordinate rules and acceptance
+checks. Crop label bundles continue to export indexed segmentation masks only.
+
 ### Indexed prediction overlays
 
 The viewer can place one or more partial indexed prediction rasters in WSI

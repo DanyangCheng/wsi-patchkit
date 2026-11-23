@@ -26,6 +26,7 @@ from .registry import manifest_slide_id, valid_public_id
 
 if TYPE_CHECKING:
     from .detections import DetectionOverlay
+    from .heatmaps import HeatmapOverlay, HeatmapRasterSource, HeatmapStyle
 
 RGBA = tuple[int, int, int, int]
 
@@ -128,7 +129,7 @@ class BinaryRasterSource:
 class OverlayFragment:
     """One spatially placed prediction raster and its optional coverage."""
 
-    source: TiffRasterSource
+    source: TiffRasterSource | HeatmapRasterSource
     geometry: OverlayGeometry
     revision: str
     coverage: BinaryRasterSource | None = None
@@ -178,6 +179,32 @@ def _bounds_overlap(
     ) < min(first[3], second[3])
 
 
+def _validate_raster_overlay(self, fragments) -> None:
+    """Validate common placement and display fields for raster layers."""
+    valid_public_id(self.slide_id, name="slide ID")
+    valid_public_id(self.overlay_id, name="overlay ID")
+    fragments = tuple(fragments)
+    if not fragments:
+        raise ValueError("overlay must contain at least one fragment")
+    for index, first in enumerate(fragments):
+        for second in fragments[index + 1 :]:
+            if _bounds_overlap(first.geometry.bounds_um, second.geometry.bounds_um):
+                raise ValueError("overlay fragments must not overlap")
+    if isinstance(self.default_opacity, bool):
+        raise ValueError("default_opacity must be finite and in [0, 1]")
+    opacity = float(self.default_opacity)
+    if not math.isfinite(opacity) or not 0 <= opacity <= 1:
+        raise ValueError("default_opacity must be finite and in [0, 1]")
+    display_name = self.overlay_id if self.display_name is None else self.display_name
+    if not isinstance(display_name, str) or not display_name.strip():
+        raise ValueError("display_name must be non-empty")
+    if not isinstance(self.initially_visible, bool):
+        raise ValueError("initially_visible must be a boolean")
+    object.__setattr__(self, "fragments", fragments)
+    object.__setattr__(self, "default_opacity", opacity)
+    object.__setattr__(self, "display_name", display_name)
+
+
 @dataclass(frozen=True, slots=True)
 class IndexedOverlay:
     """A display-only indexed overlay composed from non-overlapping fragments."""
@@ -202,26 +229,8 @@ class IndexedOverlay:
         ids = [item.id for item in classes]
         if len(ids) != len(set(ids)):
             raise ValueError("overlay class IDs must be unique")
-        for index, first in enumerate(fragments):
-            for second in fragments[index + 1 :]:
-                if _bounds_overlap(first.geometry.bounds_um, second.geometry.bounds_um):
-                    raise ValueError("overlay fragments must not overlap")
-        if isinstance(self.default_opacity, bool):
-            raise ValueError("default_opacity must be finite and in [0, 1]")
-        opacity = float(self.default_opacity)
-        if not math.isfinite(opacity) or not 0 <= opacity <= 1:
-            raise ValueError("default_opacity must be finite and in [0, 1]")
-        display_name = (
-            self.overlay_id if self.display_name is None else self.display_name
-        )
-        if not isinstance(display_name, str) or not display_name.strip():
-            raise ValueError("display_name must be non-empty")
-        if not isinstance(self.initially_visible, bool):
-            raise ValueError("initially_visible must be a boolean")
         object.__setattr__(self, "classes", classes)
-        object.__setattr__(self, "fragments", fragments)
-        object.__setattr__(self, "default_opacity", opacity)
-        object.__setattr__(self, "display_name", display_name)
+        _validate_raster_overlay(self, fragments)
 
     @property
     def palette(self) -> Mapping[int, RGBA]:
@@ -286,7 +295,9 @@ class OverlayRegistry:
         self,
         overlays: Mapping[
             str,
-            Mapping[str, IndexedOverlay | DetectionOverlay | str | Path],
+            Mapping[
+                str, IndexedOverlay | HeatmapOverlay | DetectionOverlay | str | Path
+            ],
         ]
         | None,
         *,
@@ -295,11 +306,13 @@ class OverlayRegistry:
     ) -> None:
         registered_slides = set(slide_ids)
         aliases = dict(manifest_slide_id_aliases or {})
-        sources: dict[str, dict[str, IndexedOverlay | DetectionOverlay]] = {}
+        sources: dict[
+            str, dict[str, IndexedOverlay | HeatmapOverlay | DetectionOverlay]
+        ] = {}
         for slide_id, slide_overlays in (overlays or {}).items():
             if slide_id not in registered_slides:
                 raise ValueError(f"overlay references unknown slide {slide_id!r}")
-            current: dict[str, IndexedOverlay | DetectionOverlay] = {}
+            current: dict[str, IndexedOverlay | HeatmapOverlay | DetectionOverlay] = {}
             for overlay_id, value in slide_overlays.items():
                 overlay = (
                     load_overlay_manifest(value, slide_id_aliases=aliases)
@@ -315,13 +328,17 @@ class OverlayRegistry:
 
     def for_slide(
         self, slide_id: str
-    ) -> Mapping[str, IndexedOverlay | DetectionOverlay]:
+    ) -> Mapping[str, IndexedOverlay | HeatmapOverlay | DetectionOverlay]:
         return MappingProxyType(self._sources.get(slide_id, {}))
 
-    def get(self, slide_id: str, overlay_id: str) -> IndexedOverlay | DetectionOverlay:
+    def get(
+        self, slide_id: str, overlay_id: str
+    ) -> IndexedOverlay | HeatmapOverlay | DetectionOverlay:
         return self._sources[slide_id][overlay_id]
 
-    def __iter__(self) -> Iterator[tuple[str, IndexedOverlay | DetectionOverlay]]:
+    def __iter__(
+        self,
+    ) -> Iterator[tuple[str, IndexedOverlay | HeatmapOverlay | DetectionOverlay]]:
         for slide_id, overlays in self._sources.items():
             for overlay in overlays.values():
                 yield slide_id, overlay
@@ -361,7 +378,7 @@ def _pair(value: object, *, name: str, integer: bool = False) -> tuple:
 
 def load_overlay_manifest(
     path: str | Path, *, slide_id_aliases: Mapping[str, str] | None = None
-) -> IndexedOverlay | DetectionOverlay:
+) -> IndexedOverlay | HeatmapOverlay | DetectionOverlay:
     """Dispatch raster and object prediction manifests by explicit schema."""
     from .detections import load_detection_overlay_manifest
 
@@ -371,6 +388,10 @@ def load_overlay_manifest(
         and payload.get("schema") == "wsi-patchkit-detection/v1"
     ):
         return load_detection_overlay_manifest(path, slide_id_aliases=slide_id_aliases)
+    if isinstance(payload, dict) and payload.get("schema") == "wsi-patchkit-heatmap/v1":
+        from .heatmaps import load_heatmap_overlay_manifest
+
+        return load_heatmap_overlay_manifest(path, slide_id_aliases=slide_id_aliases)
     return load_indexed_overlay_manifest(path, slide_id_aliases=slide_id_aliases)
 
 
@@ -474,24 +495,16 @@ class OverlayRenderer:
         self._lock = threading.Lock()
 
     @staticmethod
-    def _fingerprint(overlay: IndexedOverlay) -> tuple[object, ...]:
-        values: list[object] = [overlay.slide_id, overlay.overlay_id, overlay.revision]
-        for fragment in overlay.fragments:
-            for source in (fragment.source, fragment.coverage):
-                if source is None:
-                    continue
-                stat = Path(source.path).stat()
-                values.extend((str(source.path), stat.st_size, stat.st_mtime_ns))
-        values.extend((item.id, item.rgba) for item in overlay.classes)
-        return tuple(values)
+    def _fingerprint(overlay: IndexedOverlay | HeatmapOverlay) -> tuple[object, ...]:
+        return (overlay.cache_token,)
 
     def render_region(
         self,
-        overlay: IndexedOverlay,
+        overlay: IndexedOverlay | HeatmapOverlay,
         slide_metadata: SlideMetadata,
         region: tuple[int, int, int, int],
         output_size: tuple[int, int],
-        palette_override: Mapping[int, RGBA] | None = None,
+        palette_override: Mapping[int, RGBA] | HeatmapStyle | None = None,
     ) -> EncodedImage:
         overlay.validate_slide(slide_metadata)
         if slide_metadata.mpp is None:  # narrowed by validate_slide
@@ -508,8 +521,8 @@ class OverlayRenderer:
             self._fingerprint(overlay),
             (
                 tuple(sorted(palette_override.items()))
-                if palette_override is not None
-                else None
+                if isinstance(palette_override, Mapping)
+                else palette_override
             ),
             slide_metadata.mpp,
             (x, y, width, height),
@@ -547,13 +560,20 @@ class OverlayRenderer:
 
     def _render_array(
         self,
-        overlay: IndexedOverlay,
+        overlay: IndexedOverlay | HeatmapOverlay,
         slide_mpp: MPP,
         region: tuple[int, int, int, int],
         output_size: tuple[int, int],
-        palette_override: Mapping[int, RGBA] | None = None,
+        palette_override: Mapping[int, RGBA] | HeatmapStyle | None = None,
     ) -> NDArray[np.uint8]:
+        from .heatmaps import HeatmapOverlay
+
         indices, coverage = self.sample_region(overlay, slide_mpp, region, output_size)
+        if isinstance(overlay, HeatmapOverlay):
+            style = overlay.style if palette_override is None else palette_override
+            result = style.colorize(indices)
+            result[~coverage, 3] = 0
+            return result
         palette = np.zeros(
             (max(item.id for item in overlay.classes) + 1, 4), dtype=np.uint8
         )
@@ -587,10 +607,17 @@ class OverlayRenderer:
             * height
             / output_height
         ) * slide_mpp[1]
-        dtype = np.min_scalar_type(max(item.id for item in overlay.classes))
+        from .heatmaps import HeatmapOverlay
+
+        heatmap = isinstance(overlay, HeatmapOverlay)
+        dtype = (
+            np.float64
+            if heatmap
+            else np.min_scalar_type(max(item.id for item in overlay.classes))
+        )
         result = np.zeros((output_height, output_width), dtype=dtype)
         valid = np.zeros((output_height, output_width), dtype=bool)
-        max_id = max(item.id for item in overlay.classes)
+        max_id = 0 if heatmap else max(item.id for item in overlay.classes)
         known = np.zeros(max_id + 1, dtype=bool)
         for item in overlay.classes:
             known[item.id] = True
@@ -639,7 +666,15 @@ class OverlayRenderer:
                     source_x,
                     source_y,
                     requested_downsample,
-                ).astype(np.int64, copy=False)
+                )
+                if heatmap:
+                    covered = np.isfinite(sampled)
+                    if coverage is not None:
+                        covered &= coverage
+                    result[np.ix_(output_y, output_x)] = np.where(covered, sampled, 0)
+                    valid[np.ix_(output_y, output_x)] = covered
+                    continue
+                sampled = sampled.astype(np.int64, copy=False)
                 safe = np.minimum(sampled, max_id)
                 invalid_ids = (sampled > max_id) | ~known[safe]
                 if coverage is not None:

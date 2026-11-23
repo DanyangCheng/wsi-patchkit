@@ -4,6 +4,12 @@ from .app import create_app
 from .crops import CropJobQueue
 from .detections import DetectionOverlay, load_detection_overlay_manifest
 from .exporters import CropBundle, ExporterRegistry
+from .heatmaps import (
+    HeatmapOverlay,
+    HeatmapRasterSource,
+    HeatmapStyle,
+    load_heatmap_overlay_manifest,
+)
 from .overlays import (
     BinaryRasterSource,
     IndexedOverlay,
@@ -20,6 +26,10 @@ from .registry import SlideRegistry, SlideSource
 from .workers import TileWorkerPool
 
 __all__ = [
+    "HeatmapOverlay",
+    "HeatmapRasterSource",
+    "HeatmapStyle",
+    "load_heatmap_overlay_manifest",
     "DetectionOverlay",
     "load_detection_overlay_manifest",
     "load_overlay_manifest",

@@ -43,6 +43,7 @@ from .auth import AdminAuth, install_auth
 from .crops import CropJobQueue, crop_output
 from .detections import DetectionOverlay, bounds
 from .exporters import CropBundle, ExporterRegistry
+from .heatmaps import HeatmapOverlay, HeatmapStyle
 from .overlays import RGBA, IndexedOverlay, OverlayRegistry, OverlayRenderer
 from .personal_store import PersonalStore
 from .registry import SlideRegistry, SlideSource, valid_public_id
@@ -98,10 +99,24 @@ def _upload_name(filename: str) -> str:
 
 
 def _overlay_palette(
-    overlay: IndexedOverlay, style: str | None
-) -> dict[int, RGBA] | None:
+    overlay: IndexedOverlay | HeatmapOverlay, style: str | None
+) -> dict[int, RGBA] | HeatmapStyle | None:
     if style is None:
         return None
+    if isinstance(overlay, HeatmapOverlay):
+        try:
+            if len(style) > 16384 or not style.startswith("h"):
+                raise ValueError("invalid heatmap style")
+            overrides = json.loads(bytes.fromhex(style[1:]))
+            if not isinstance(overrides, dict):
+                raise ValueError("invalid heatmap style")
+            return HeatmapStyle.from_payload(
+                {**overlay.style.public_metadata(), **overrides}
+            )
+        except (ValueError, TypeError, UnicodeError) as error:
+            raise HTTPException(
+                status_code=400, detail="invalid heatmap style"
+            ) from error
     if (
         len(style) != 8 * len(overlay.classes)
         or re.fullmatch(r"[0-9a-fA-F]+", style) is None
@@ -145,7 +160,8 @@ def _public_metadata(
     slide_id: str,
     metadata: SlideMetadata,
     *,
-    overlays: Mapping[str, IndexedOverlay | DetectionOverlay] | None = None,
+    overlays: Mapping[str, IndexedOverlay | HeatmapOverlay | DetectionOverlay]
+    | None = None,
 ) -> dict[str, object]:
     return {
         "id": slide_id,
@@ -254,7 +270,7 @@ def create_app(
     *,
     overlays: Mapping[
         str,
-        Mapping[str, IndexedOverlay | DetectionOverlay | str | Path],
+        Mapping[str, IndexedOverlay | HeatmapOverlay | DetectionOverlay | str | Path],
     ]
     | None = None,
     source_mpp: float | None = None,
@@ -525,7 +541,7 @@ def create_app(
 
     def overlay_for(
         slide_id: str, overlay_id: str
-    ) -> IndexedOverlay | DetectionOverlay:
+    ) -> IndexedOverlay | HeatmapOverlay | DetectionOverlay:
         source_for(slide_id)
         try:
             return overlay_registry.get(slide_id, overlay_id)

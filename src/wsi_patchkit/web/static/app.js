@@ -285,6 +285,11 @@
     return viewer && viewer.world.getItemCount() ? viewer.world.getItemAt(0) : null;
   }
 
+  function heatmapStyleToken(display) {
+    return "h" + Array.from(JSON.stringify({vmin: display.vmin, vmax: display.vmax}), (c) =>
+      c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+  }
+
   function overlayTileSource(slideId, overlayId, revision, style) {
     return (
       `/iiif/3/${encodeURIComponent(slideId)}/overlays/` +
@@ -375,7 +380,9 @@
         checkbox: null,
       }));
       overlayControls.set(record.id, {record, checkbox, opacity, classSettings});
-      const styleValue = () => classSettings.map(({ color, alpha, visible }) =>
+      const heatmapDisplay = record.encoding === "heatmap"
+        ? {...record.display, colormap: record.display.colormap.map(color => color.slice())} : null;
+      const styleValue = () => heatmapDisplay ? heatmapStyleToken(heatmapDisplay) : classSettings.map(({ color, alpha, visible }) =>
         [...color, visible ? alpha : 0]
           .map((channel) => channel.toString(16).padStart(2, "0"))
           .join(""),
@@ -463,7 +470,63 @@
           setOverlayOpacity(record.id, value);
         }
       });
-      row.append(header, opacityLabel, classActions, legend);
+      row.append(header, opacityLabel);
+      if (heatmapDisplay) {
+        const colorbar = document.createElement("div");
+        colorbar.className = "heatmap-colorbar";
+        const description = document.createElement("small");
+        const refreshLegend = () => {
+          colorbar.style.background = `linear-gradient(to right, ${heatmapDisplay.colormap.map(
+            c => `rgba(${c[0]},${c[1]},${c[2]},${c[3] / 255})`).join(",")})`;
+          description.textContent = `${record.quantity} · ${record.unit} · ${heatmapDisplay.vmin} – ${heatmapDisplay.vmax} (${heatmapDisplay.normalization})`;
+        };
+        const limits = document.createElement("div");
+        limits.className = "heatmap-limits";
+        const inputs = ["vmin", "vmax"].map((key, index) => {
+          const label = document.createElement("label");
+          label.textContent = index === 0 ? "下限" : "上限";
+          const input = document.createElement("input");
+          input.type = "number";
+          input.step = "any";
+          input.value = String(heatmapDisplay[key]);
+          input.setAttribute("aria-label", `${record.display_name || record.id} ${label.textContent}`);
+          label.append(input);
+          limits.append(label);
+          return input;
+        });
+        const apply = document.createElement("button");
+        apply.type = "button";
+        apply.textContent = "应用色阶";
+        const status = document.createElement("small");
+        status.setAttribute("role", "status");
+        apply.addEventListener("click", () => {
+          const [low, high] = inputs.map(input => input.value.trim() === "" ? NaN : Number(input.value));
+          if (!Number.isFinite(low) || !Number.isFinite(high) || !Number.isFinite(high - low) || low >= high ||
+              (heatmapDisplay.normalization === "log" && low <= 0)) {
+            status.textContent = "请输入有效色阶：下限小于上限，对数下限须大于 0";
+            return;
+          }
+          Object.assign(heatmapDisplay, {vmin: low, vmax: high});
+          status.textContent = "";
+          refreshLegend();
+          updateOverlay();
+        });
+        const reset = document.createElement("button");
+        reset.type = "button";
+        reset.textContent = "恢复上游默认";
+        reset.addEventListener("click", () => {
+          Object.assign(heatmapDisplay, record.display);
+          inputs[0].value = String(heatmapDisplay.vmin);
+          inputs[1].value = String(heatmapDisplay.vmax);
+          status.textContent = "";
+          refreshLegend();
+          updateOverlay();
+        });
+        refreshLegend();
+        row.append(colorbar, description, limits, apply, reset, status);
+      } else {
+        row.append(classActions, legend);
+      }
       if (record.encoding === "objects") {
         const radiusLabel = document.createElement("label");
         radiusLabel.className = "overlay-opacity";
@@ -514,7 +577,7 @@
     for (const record of currentSlide?.overlays || []) {
       if (record.encoding === "objects") continue;
       if (record.initially_visible) {
-        const style = (record.classes || []).map((item) =>
+        const style = record.encoding === "heatmap" ? heatmapStyleToken(record.display) : (record.classes || []).map((item) =>
           item.rgba.map((channel) => channel.toString(16).padStart(2, "0")).join(""),
         ).join("");
         loadOverlay(record, Number(record.default_opacity ?? 0.7), style);

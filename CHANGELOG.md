@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add continuous floating-point heatmap overlays with physical registration,
+  explicit upstream RGBA stops, linear/log color scales, transparent coverage,
+  and browser value-range controls with reset to upstream defaults.
+- Document the versioned upstream heatmap manifest and raster delivery contract.
+
 ## 0.3.0 — 2026-10-20
 
 - Reject deprecated implicit numeric conversions in `PatchRequest` integer

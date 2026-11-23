@@ -783,3 +783,19 @@ body { grid-template-rows: auto minmax(0, 1fr); }
   gap: 8px;
   flex-shrink: 0;
 }
+
+.heatmap-colorbar {
+  height: 16px;
+  margin: 8px 0 4px;
+  border: 1px solid #888;
+  border-radius: 3px;
+}
+
+.heatmap-limits {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.heatmap-limits label { min-width: 0; }
+.heatmap-limits input { width: 100%; box-sizing: border-box; }

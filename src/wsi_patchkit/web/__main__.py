@@ -189,6 +189,7 @@ def discover_overlays(
     deliberately ignored, allowing one shared output root to contain
     predictions for more slides than the current viewer exposes.
     """
+    from .heatmaps import load_heatmap_overlay_manifest
     from .overlays import load_indexed_overlay_manifest
     from .registry import manifest_slide_id, valid_public_id
 
@@ -215,9 +216,13 @@ def discover_overlays(
                     payload.get("overlay_id"), name="overlay ID"
                 )
             else:
-                overlay = load_indexed_overlay_manifest(
-                    manifest, slide_id_aliases=aliases
+                loader = (
+                    load_heatmap_overlay_manifest
+                    if isinstance(payload, dict)
+                    and payload.get("schema") == "wsi-patchkit-heatmap/v1"
+                    else load_indexed_overlay_manifest
                 )
+                overlay = loader(manifest, slide_id_aliases=aliases)
                 manifest_id, overlay_id = overlay.slide_id, overlay.overlay_id
             slide_id = (
                 manifest_id if manifest_id in registered else aliases.get(manifest_id)
@@ -319,7 +324,7 @@ def main() -> None:
         default=[],
         type=Path,
         metavar="MANIFEST.json",
-        help="register an indexed or detection prediction manifest; repeatable",
+        help="register an indexed, heatmap or detection manifest; repeatable",
     )
     parser.add_argument(
         "--overlay-root",
