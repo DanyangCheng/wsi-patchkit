@@ -76,6 +76,63 @@ async def wait_job(client, job):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("target_mpp,size", [(0, 8), (0.5, 4)])
+async def test_jpeg_crop_saves_aligned_png_masks_and_exports(tmp_path, target_mpp, size):
+    slide, overlay = sources(tmp_path)
+    output = tmp_path / "crops"
+    app = create_app(
+        {"case": slide},
+        overlays={"case": {"prediction": overlay}},
+        crop_output_dir=output,
+        upload_dir=tmp_path / "uploads",
+    )
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        response = await client.post(
+            "/api/slides/case/crops",
+            json={"x": 0, "y": 0, "width": 8, "height": 8,
+                  "target_mpp": target_mpp, "format": "jpg", "filename": "sample.jpg"},
+        )
+        assert response.status_code == 202, response.text
+        assert (await wait_job(client, response.json()))["status"] == "completed"
+        labels = output / "sample.jpg.labels"
+        with Image.open(output / "sample.jpg") as image:
+            assert image.format == "JPEG"
+            assert image.size == (size, size)
+        with Image.open(labels / "layer-0/mask.png") as image:
+            assert image.format == "PNG"
+            assert image.size == (size, size)
+            mask = np.array(image)
+        with Image.open(labels / "layer-0/coverage.png") as image:
+            assert image.format == "PNG"
+            assert image.size == (size, size)
+            coverage = np.array(image)
+        assert 300 in mask
+        assert set(np.unique(coverage)) == {0, 1}
+        assert np.all(mask[coverage == 0] == 0)
+        metadata = json.loads((labels / "metadata.json").read_text())
+        assert metadata["image"] == "sample.jpg"
+        assert metadata["output_dimensions"] == [size, size]
+
+        for label_format, mask_path in (
+            ("indexed-png", "sample.jpg.labels/layer-0/mask.png"),
+            ("segmentation-mask", "SegmentationClass/sample.png"),
+        ):
+            result = await client.post(
+                "/api/crops/batch-download",
+                json={"filenames": ["sample.jpg"], "label_format": label_format},
+            )
+            assert result.status_code == 200, result.text
+            with ZipFile(BytesIO(result.content)) as archive:
+                assert "sample.jpg" in archive.namelist()
+                with Image.open(BytesIO(archive.read(mask_path))) as image:
+                    assert image.format == "PNG"
+                    assert image.size == (size, size)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("target_mpp,size", [(0, 8), (0.5, 4)])
 async def test_bundle_masks_metadata_export_and_delete(tmp_path, target_mpp, size):
     slide, overlay = sources(tmp_path)
     output = tmp_path / "crops"
@@ -263,7 +320,6 @@ async def test_selection_validation_and_failed_crop_cleanup(tmp_path):
         for options in (
             {"overlay_ids": ["unknown"]},
             {"overlay_ids": "prediction"},
-            {"format": "jpg"},
         ):
             assert (
                 await client.post("/api/slides/case/crops", json={**payload, **options})

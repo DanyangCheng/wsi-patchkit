@@ -1110,8 +1110,6 @@ def create_app(
                         raise ValueError("unknown overlay class ID")
                     normalized_classes[key] = list(dict.fromkeys(ids))
                 overlay_class_ids = normalized_classes
-            if selected_overlays and image_format != "png":
-                raise ValueError("带掩码的裁剪请选择 PNG 格式")
             filename = _crop_filename(
                 payload,
                 slide_id=slide_id,
