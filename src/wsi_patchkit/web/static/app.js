@@ -40,7 +40,7 @@
   const overlayClose = document.querySelector("#overlay-close");
   const overlayList = document.querySelector("#overlay-list");
 
-  let slides = new Map();
+  let selectedSlideId = null;
   let currentSlide = null;
   let viewer = null;
   let openSequence = 0;
@@ -728,10 +728,16 @@
   }
 
   let linkedRegionApplied = false;
+  let pendingLinkedSlide = null;
+
+  let linkedSlideId = null;
+
   function applyLinkedRegion() {
     const params = new URLSearchParams(location.search);
     const requestedSlide = params.get("slide");
-    if (linkedRegionApplied || (requestedSlide && requestedSlide !== currentSlide?.id)) return;
+    if (linkedRegionApplied || (
+      requestedSlide && linkedSlideId !== currentSlide?.id
+    )) return;
     linkedRegionApplied = true;
     if (params.get("crop") === "1") setCropActive(true);
     const keys = ["x", "y", "width", "height", "level"];
@@ -927,9 +933,10 @@
     }
   }
 
-  async function openSlide(slideId) {
-    const record = slides.get(slideId);
-    if (!record) return;
+  async function openSlide(record) {
+    const slideId = record.id;
+    selectedSlideId = slideId;
+    pendingLinkedSlide = null;
     const sequence = ++openSequence;
     clearDetections();
     slideRequestController?.abort();
@@ -945,19 +952,10 @@
     currentSlide = null;
     notifyCropChange();
     currentSlideLabel.textContent = record.path || slideId;
-    for (const item of slideList.querySelectorAll("button")) {
+    for (const item of slideList.querySelectorAll("button[data-slide-id]")) {
       const selected = item.dataset.slideId === slideId;
       item.classList.toggle("selected", selected);
       item.setAttribute("aria-current", selected ? "true" : "false");
-    }
-    const selectedButton = [...slideList.querySelectorAll(".slide-entry button")]
-      .find((button) => button.dataset.slideId === slideId);
-    for (let parent = selectedButton?.parentElement; parent; parent = parent.parentElement) {
-      if (parent.tagName === "DETAILS") {
-        parent.open = true;
-        expandedFolders.add(parent.dataset.folderPath);
-      }
-      if (parent === slideList) break;
     }
     closeSlideMenu();
     showStatus(`正在打开 ${slideId}…`, true);
@@ -990,7 +988,6 @@
         throw new Error("IIIF 尺寸与切片元数据不一致");
       }
       const metadata = { ...slideMetadata, path: record.path, has_predictions: record.has_predictions };
-      slides.set(slideId, metadata);
       currentSlide = metadata;
       populateCropLevels();
       populateOverlayControls();
@@ -1011,101 +1008,40 @@
     menuButton.setAttribute("aria-expanded", "false");
   }
 
+  function closeSlideMenuOnOutsideClick(event) {
+    // The original click path survives a synchronous rerender of the list.
+    if (!event.composedPath().some((node) => node.matches?.(".slide-picker"))) {
+      closeSlideMenu();
+    }
+  }
+
   function setSlideMenuOpen(open) {
     menu.hidden = !open;
     menuButton.setAttribute("aria-expanded", String(open));
     if (open) {
       slideFilter.focus();
-      const selected = slideList.querySelector("button.selected");
-      selected?.scrollIntoView({ block: "nearest" });
+      if (!updateSlideSearch()) refreshSlideCatalog();
     }
   }
 
-  function filterSlides() {
-    const query = slideFilter.value.trim().toLocaleLowerCase();
-    let visible = 0;
-    for (const item of slideList.querySelectorAll(".slide-entry")) {
-      const matches = item.firstElementChild.dataset.search.includes(query);
-      item.hidden = !matches;
-      if (matches) visible += 1;
+  function slideEntry(record, showPath) {
+    const row = document.createElement("li");
+    row.className = "slide-entry";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.slideId = record.id;
+    const path = record.path || record.id;
+    button.textContent = showPath ? path : path.split("/").at(-1);
+    button.classList.toggle("has-predictions", Boolean(record.has_predictions));
+    button.classList.toggle("selected", record.id === selectedSlideId);
+    button.setAttribute("aria-current", String(record.id === selectedSlideId));
+    button.title = record.has_predictions ? `${path} · 已有预测结果` : path;
+    if (record.has_predictions) {
+      button.setAttribute("aria-label", `${button.textContent}，已有预测结果`);
     }
-    const folders = [...slideList.querySelectorAll(".slide-folder")].reverse();
-    for (const item of folders) {
-      item.hidden = !item.querySelector(".slide-entry:not([hidden])");
-      const details = item.firstElementChild;
-      details.open = query ? !item.hidden : expandedFolders.has(details.dataset.folderPath);
-    }
-    slideCount.textContent = query
-      ? `${visible} / ${slides.size} 张切片`
-      : `${slides.size} 张切片`;
-    slideEmpty.hidden = visible !== 0;
-  }
-
-  function populateSlideMenu(records) {
-    const root = { folders: new Map(), slides: [] };
-    for (const record of records) {
-      const parts = (record.path || record.id).split("/");
-      let node = root;
-      for (const folder of parts.slice(0, -1)) {
-        if (!node.folders.has(folder)) {
-          node.folders.set(folder, { folders: new Map(), slides: [] });
-        }
-        node = node.folders.get(folder);
-      }
-      node.slides.push({ record, name: parts.at(-1) });
-    }
-
-    function renderNode(node, list, prefix = "") {
-      const compare = (left, right) => left.localeCompare(right, undefined, { numeric: true });
-      for (const [name, child] of [...node.folders].sort((a, b) => compare(a[0], b[0]))) {
-        const path = prefix ? `${prefix}/${name}` : name;
-        const row = document.createElement("li");
-        row.className = "slide-folder";
-        const details = document.createElement("details");
-        details.dataset.folderPath = path;
-        details.open = expandedFolders.has(path);
-        const summary = document.createElement("summary");
-        summary.textContent = name;
-        const children = document.createElement("ul");
-        renderNode(child, children, path);
-        details.append(summary, children);
-        summary.addEventListener("click", () => {
-          if (slideFilter.value.trim()) return;
-          if (details.open) expandedFolders.delete(path);
-          else expandedFolders.add(path);
-        });
-        row.append(details);
-        list.append(row);
-      }
-      for (const { record, name } of node.slides.sort((a, b) => compare(a.name, b.name))) {
-        const row = document.createElement("li");
-        row.className = "slide-entry";
-        const button = document.createElement("button");
-        button.type = "button";
-        button.dataset.slideId = record.id;
-        button.dataset.search = `${record.id} ${record.path || ""}`.toLocaleLowerCase();
-        button.textContent = name;
-        button.classList.toggle("has-predictions", Boolean(record.has_predictions));
-        button.title = record.has_predictions
-          ? `${record.path || record.id} · 已有预测结果`
-          : record.path || record.id;
-        if (record.has_predictions) {
-          button.setAttribute("aria-label", `${name}，已有预测结果`);
-        }
-        button.addEventListener("click", () => openSlide(record.id));
-        row.append(button);
-        list.append(row);
-      }
-    }
-
-    slideList.replaceChildren();
-    renderNode(root, slideList);
-    for (const button of slideList.querySelectorAll(".slide-entry button")) {
-      const selected = button.dataset.slideId === currentSlide?.id;
-      button.classList.toggle("selected", selected);
-      button.setAttribute("aria-current", selected ? "true" : "false");
-    }
-    filterSlides();
+    button.addEventListener("click", () => openSlide(record));
+    row.append(button);
+    return row;
   }
 
   function uploadSlide(file, position, total) {
@@ -1148,8 +1084,6 @@
           failures.push({ name: file.name, message: error.message });
           continue;
         }
-        slides.set(record.id, record);
-        populateSlideMenu([...slides.values()]);
         lastUploaded = record;
       }
       const succeeded = files.length - failures.length;
@@ -1165,7 +1099,7 @@
         .map(({ name, message }) => `${name}：${message}`)
         .join("\n");
       if (lastUploaded) {
-        openSlide(lastUploaded.id);
+        openSlide(lastUploaded);
         if (failures.length) setSlideMenuOpen(true);
       }
     } finally {
@@ -1174,70 +1108,237 @@
     }
   }
 
+  const slidePageSize = 50;
+  const slideFolders = new Map();
+  let slideSearch = null;
+  let slideSearchTimer = null;
+  let browseScrollTop = 0;
+  let catalogRevision = 0;
   let slideEventSource = null;
-  let slideRefreshRunning = false;
-  let slideRefreshRequested = false;
-  let slideRefreshRetry = null;
+  let selectionRefresh = null;
+  let selectionRefreshRequested = false;
 
-  async function refreshSlides() {
-    slideRefreshRequested = true;
-    if (slideRefreshRunning) return;
-    slideRefreshRunning = true;
-    try {
-      while (slideRefreshRequested) {
-        slideRefreshRequested = false;
-        window.clearTimeout(slideRefreshRetry);
-        slideRefreshRetry = null;
-        await updateSlideList();
+  function createSlideBranch(folder, query = "") {
+    return {
+      folder, query, folders: [], records: new Map(), offset: 0,
+      hasMore: false, revision: -1, loading: false, error: false,
+    };
+  }
+
+  function slideFolder(path) {
+    if (!slideFolders.has(path)) slideFolders.set(path, createSlideBranch(path));
+    return slideFolders.get(path);
+  }
+
+  function visibleSlideBranches(branch = slideSearch || slideFolder("")) {
+    return [
+      branch,
+      ...branch.folders.flatMap((name) => {
+        const path = branch.folder ? `${branch.folder}/${name}` : name;
+        return expandedFolders.has(path) ? visibleSlideBranches(slideFolder(path)) : [];
+      }),
+    ];
+  }
+
+  function renderSlideCatalog() {
+    const root = slideSearch || slideFolder("");
+    const scrollTop = slideList.scrollTop;
+    const focused = document.activeElement;
+    let replacementFocus = null;
+
+    function restoreFocus(node, key) {
+      node.dataset.catalogKey = key;
+      if (focused?.dataset.catalogKey === key) replacementFocus = node;
+    }
+
+    function renderBranch(branch, list) {
+      for (const name of branch.folders) {
+        const path = branch.folder ? `${branch.folder}/${name}` : name;
+        const row = document.createElement("li");
+        row.className = "slide-folder";
+        const details = document.createElement("details");
+        details.dataset.folderPath = path;
+        details.open = expandedFolders.has(path);
+        const summary = document.createElement("summary");
+        summary.textContent = name;
+        restoreFocus(summary, `folder:${path}`);
+        summary.addEventListener("click", (event) => {
+          event.preventDefault();
+          if (expandedFolders.delete(path)) renderSlideCatalog();
+          else {
+            expandedFolders.add(path);
+            refreshSlideCatalog();
+          }
+        });
+        details.append(summary);
+        if (details.open) {
+          const children = document.createElement("ul");
+          renderBranch(slideFolder(path), children);
+          details.append(children);
+        }
+        row.append(details);
+        list.append(row);
       }
+      for (const record of branch.records.values()) {
+        const row = slideEntry(record, branch.folder === null);
+        restoreFocus(row.firstElementChild, `slide:${record.id}`);
+        list.append(row);
+      }
+      if (branch.hasMore || branch.loading || branch.error) {
+        const row = document.createElement("li");
+        row.className = "slide-load-row";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-disabled", String(branch.loading));
+        button.textContent = branch.loading ? "正在加载…" : branch.error ? "重试" : "加载更多";
+        restoreFocus(button, `more:${branch.folder ?? "search"}`);
+        button.addEventListener("click", () => loadSlideBranch(branch, branch.revision < catalogRevision));
+        row.append(button);
+        list.append(row);
+        branch.moreButton = button;
+      } else {
+        branch.moreButton = null;
+      }
+    }
+
+    slideList.replaceChildren();
+    renderBranch(root, slideList);
+    replacementFocus?.focus({ preventScroll: true });
+    slideList.scrollTop = scrollTop;
+    slideEmpty.hidden = root.revision < 0 || root.loading || root.error ||
+      root.records.size > 0 || root.folders.length > 0;
+    slideCount.textContent = root.query && root.records.size
+      ? `已加载 ${root.records.size} 张匹配切片` : "";
+  }
+
+  async function loadSlideBranch(branch, refresh = false) {
+    if (branch.loading || (!refresh && !branch.hasMore)) return;
+    branch.loading = true;
+    branch.error = false;
+    const revision = catalogRevision;
+    renderSlideCatalog();
+    const records = refresh ? new Map() : new Map(branch.records);
+    let folders = branch.folders;
+    let offset = refresh ? 0 : branch.offset;
+    let hasMore;
+    try {
+      do {
+        const params = new URLSearchParams({ offset, limit: slidePageSize });
+        if (branch.folder === null) params.set("q", branch.query);
+        else params.set("folder", branch.folder);
+        const response = await fetch(`/api/slide-catalog?${params}`, { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const page = await response.json();
+        if (branch.folder === null && slideSearch !== branch) return;
+        if (!offset) folders = page.folders || [];
+        for (const record of page.records) records.set(record.id, record);
+        offset += page.records.length;
+        hasMore = page.has_more;
+      } while (refresh && hasMore && offset < branch.offset);
+      Object.assign(branch, { records, folders, offset, hasMore, revision });
+    } catch (error) {
+      branch.error = true;
+      console.warn("无法读取切片列表", error);
     } finally {
-      slideRefreshRunning = false;
+      branch.loading = false;
+      if (!menu.hidden && visibleSlideBranches().includes(branch)) {
+        renderSlideCatalog();
+        if (!branch.error && revision !== catalogRevision) refreshSlideCatalog();
+      }
+    }
+  }
+
+  function refreshSlideCatalog() {
+    renderSlideCatalog();
+    for (const branch of visibleSlideBranches()) {
+      if (branch.revision < catalogRevision) loadSlideBranch(branch, true);
+    }
+  }
+
+  function loadMoreSlidesNearBottom() {
+    const { top, bottom } = slideList.getBoundingClientRect();
+    for (const branch of visibleSlideBranches()) {
+      if (!branch.hasMore || branch.loading || branch.error || !branch.moreButton) continue;
+      const boundary = branch.moreButton.getBoundingClientRect().top;
+      if (boundary >= top && boundary <= bottom + 120) loadSlideBranch(branch);
+    }
+  }
+
+  function updateSlideSearch() {
+    const query = slideFilter.value.trim();
+    if (menu.hidden || query === (slideSearch?.query || "")) return false;
+    if (!slideSearch) browseScrollTop = slideList.scrollTop;
+    slideSearch = query ? createSlideBranch(null, query) : null;
+    refreshSlideCatalog();
+    slideList.scrollTop = query ? 0 : browseScrollTop;
+    return true;
+  }
+
+  async function fetchSlideSelection(value = "", idOnly = false) {
+    const params = new URLSearchParams({ slide: value, id_only: idOnly });
+    const response = await fetch(`/api/slide-selection?${params}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  async function reconcileSlideSelection() {
+    const sequence = openSequence;
+    const activeId = selectedSlideId;
+    const requested = pendingLinkedSlide;
+    const record = await fetchSlideSelection(activeId || requested || "", Boolean(activeId));
+    if (sequence !== openSequence) return;
+    if (activeId && record) return;
+    if (activeId) {
+      ++openSequence;
+      slideRequestController?.abort();
+      slideRequestController = null;
+      clearDetections();
+      viewer.close();
+      currentSlide = null;
+      selectedSlideId = null;
+      currentSlideLabel.textContent = "选择切片";
+      notifyCropChange();
+      await reconcileSlideSelection();
+      return;
+    }
+    if (record) {
+      if (requested) linkedSlideId = record.id;
+      openSlide(record);
+    } else {
+      showStatus(requested
+        ? "目标切片不存在、文件名不唯一或没有访问权限，请选择其他切片"
+        : "切片列表为空");
+    }
+  }
+
+  async function refreshSlideSelection() {
+    selectionRefreshRequested = true;
+    if (selectionRefresh) return selectionRefresh;
+    selectionRefresh = (async () => {
+      while (selectionRefreshRequested) {
+        selectionRefreshRequested = false;
+        try {
+          await reconcileSlideSelection();
+        } catch (error) {
+          if (!selectedSlideId) showStatus(`无法读取切片：${error.message}`);
+        }
+      }
+    })();
+    try {
+      await selectionRefresh;
+    } finally {
+      selectionRefresh = null;
     }
   }
 
   function connectSlideEvents() {
     if (slideEventSource) return;
     slideEventSource = new window.EventSource("/api/slide-events");
-    slideEventSource.addEventListener("slides-changed", refreshSlides);
-  }
-
-  async function updateSlideList() {
-    try {
-      const response = await fetch("/api/slides", { cache: "no-store" });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const records = await response.json();
-      const ids = records.map((record) => record.id);
-      const previous = [...slides.keys()];
-      if (ids.length === previous.length && ids.every((id, index) => (
-        id === previous[index] &&
-        records[index].has_predictions === slides.get(id)?.has_predictions &&
-        records[index].path === slides.get(id)?.path
-      ))) {
-        return;
-      }
-      slides = new Map(records.map((record) => [
-        record.id, { ...slides.get(record.id), ...record },
-      ]));
-      populateSlideMenu(records);
-      if (currentSlide && !slides.has(currentSlide.id)) {
-        ++openSequence;
-        slideRequestController?.abort();
-        viewer.close();
-        currentSlide = null;
-        currentSlideLabel.textContent = "选择切片";
-      }
-      if (
-        !currentSlide && !slideRequestController && records.length &&
-        !slideUploadButton.disabled
-      ) {
-        openSlide(records[0].id);
-      } else if (!records.length) {
-        showStatus("切片列表为空");
-      }
-    } catch (error) {
-      console.warn("无法刷新切片列表", error);
-      slideRefreshRetry = window.setTimeout(refreshSlides, 2000);
-    }
+    slideEventSource.addEventListener("slides-changed", () => {
+      ++catalogRevision;
+      if (!menu.hidden) refreshSlideCatalog();
+      refreshSlideSelection();
+    });
   }
 
   async function initialize() {
@@ -1444,10 +1545,12 @@
     });
     slider.addEventListener("input", () => setImageZoom(2 ** Number(slider.value)));
     menuButton.addEventListener("click", () => setSlideMenuOpen(menu.hidden));
-    slideFilter.addEventListener("input", filterSlides);
-    document.addEventListener("click", (event) => {
-      if (!event.target.closest(".slide-picker")) closeSlideMenu();
+    slideFilter.addEventListener("input", () => {
+      window.clearTimeout(slideSearchTimer);
+      slideSearchTimer = window.setTimeout(updateSlideSearch, 200);
     });
+    slideList.addEventListener("scroll", loadMoreSlidesNearBottom, { passive: true });
+    document.addEventListener("click", closeSlideMenuOnOutsideClick);
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !menu.hidden) {
         closeSlideMenu();
@@ -1458,25 +1561,13 @@
       }
     });
 
-    try {
-      const response = await fetch("/api/slides");
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const records = await response.json();
-      slides = new Map(records.map((record) => [record.id, record]));
-      populateSlideMenu(records);
-      const requested = new URLSearchParams(location.search).get("slide");
-      if (requested && slides.has(requested)) openSlide(requested);
-      else if (requested) showStatus("目标切片不存在或没有访问权限，请选择其他切片");
-      else if (records.length) openSlide(records[0].id);
-      else showStatus("切片列表为空");
-    } catch (error) {
-      showStatus(`无法读取切片列表：${error.message}`);
-    }
+    pendingLinkedSlide = new URLSearchParams(location.search).get("slide");
+    await refreshSlideSelection();
     connectSlideEvents();
     window.addEventListener("pagehide", () => {
       slideEventSource?.close();
       slideEventSource = null;
-      window.clearTimeout(slideRefreshRetry);
+      window.clearTimeout(slideSearchTimer);
     });
     window.addEventListener("pageshow", connectSlideEvents);
   }

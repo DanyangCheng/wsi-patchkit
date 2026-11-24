@@ -220,6 +220,13 @@ extensions are `.svs`, `.tif`, `.tiff`, `.kfb`, `.ndpi`, `.mrxs`, `.scn`,
 `.vms`, `.vmu`, `.bif`, `.qptiff`, `.jpg`, `.jpeg`, `.png`, `.bmp`, and `.webp`.
 The slide picker shows discovered files under their relative folders; folders
 can be expanded, and search matches both folder names and slide names.
+The `?slide=` URL parameter accepts a public slide ID, an exact relative path,
+or a filename that is unique within the user's visible slides. For duplicate
+filenames, use the relative path or public ID to select the intended slide.
+The viewer opens only the requested slide, or the first visible slide when no
+target is supplied. Expand a folder to browse its slides. The picker loads 50
+slides at a time and appends more near the bottom of each list. Search covers
+all visible folders and slides.
 
 The slide picker also has an **Upload slide** button. Select multiple single-file
 WSIs to upload them sequentially. Each successful upload is validated and added
@@ -315,7 +322,8 @@ described in the deployment guide.
 
 The backend watches slide directories recursively for filesystem changes and
 notifies browsers through SSE at `/api/slide-events`. Browsers refresh their
-permission-filtered slide list on notification and after reconnecting. New or
+current slide selection on notification and after reconnecting, and refresh the
+picker's expanded folders or search results when it is open. New or
 modified files appear once their size and modification time stay unchanged for
 `--scan-interval` seconds (default: 5). Copy large files under a temporary name
 and rename them after the copy finishes. Removed files disappear from the list.

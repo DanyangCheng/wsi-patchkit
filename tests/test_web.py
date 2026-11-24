@@ -527,14 +527,14 @@ async def test_viewer_serves_metadata_tiles_and_frontend(tmp_path: Path) -> None
     assert cached.status_code == 304
     assert index.status_code == 200
     assert "WSI PatchKit Viewer" in index.text
-    assert "/static/styles.css?v=16" in index.text
-    assert "/static/app.js?v=23" in index.text
+    assert "/static/styles.css?v=18" in index.text
+    assert "/static/app.js?v=26" in index.text
     assert "/static/viewer-crops.js?v=2" in index.text
     assert 'href="/personal"' in index.text
     assert 'href="/crops"' not in index.text
     assert script.status_code == 200
     assert "dragToPan" in script.text
-    assert "populateSlideMenu" in script.text
+    assert "renderSlideCatalog" in script.text
     assert "saveCrop" in script.text
     assert "pollCropJob" in script.text
     assert "wsi-patchkit.crop-size" in script.text

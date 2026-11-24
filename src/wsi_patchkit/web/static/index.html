@@ -4,13 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>WSI PatchKit Viewer</title>
-    <link rel="stylesheet" href="/static/styles.css?v=16" />
+    <link rel="stylesheet" href="/static/styles.css?v=18" />
     <script
       src="https://cdn.jsdelivr.net/npm/openseadragon@5.0.1/build/openseadragon/openseadragon.min.js"
       defer
     ></script>
     <script src="/static/auth.js" defer></script>
-    <script src="/static/app.js?v=23" defer></script>
+    <script src="/static/app.js?v=26" defer></script>
     <script src="/static/viewer-crops.js?v=2" defer></script>
   </head>
   <body>
@@ -53,7 +53,7 @@
             placeholder="搜索切片…"
             aria-label="搜索切片"
           />
-          <div id="slide-count" class="slide-count"></div>
+          <div id="slide-count" class="slide-count" role="status"></div>
           <p class="slide-prediction-legend">● 蓝色：发现图层</p>
           <ul id="slide-list" aria-label="按文件夹分组的切片列表"></ul>
           <p id="slide-empty" class="slide-empty" hidden>没有匹配的切片</p>

@@ -295,6 +295,15 @@ select:focus-visible {
   text-align: center;
 }
 
+.slide-load-row {
+  margin: 4px 0;
+}
+
+#slide-list .slide-load-row button {
+  color: #8fc7ff;
+  text-align: center;
+}
+
 .zoom-control {
   gap: 7px;
 }

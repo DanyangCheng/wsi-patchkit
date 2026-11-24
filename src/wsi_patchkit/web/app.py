@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from io import BytesIO
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 from urllib.parse import parse_qs, quote
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     from .__main__ import SlideDirectoryScanner
 
 try:
-    from fastapi import FastAPI, HTTPException, Request
+    from fastapi import FastAPI, HTTPException, Query, Request
     from fastapi.responses import (
         FileResponse,
         HTMLResponse,
@@ -469,6 +470,7 @@ def create_app(
     def load_private_uploads() -> None:
         if auth is None:
             return
+        changed = False
         for record in app.state.auth_store.all_uploads():
             directory = private_directory(upload_directory, record["user_id"])
             filename = record["filename"]
@@ -476,8 +478,12 @@ def create_app(
                 continue
             path = directory / filename
             if path.is_file() and not path.is_symlink():
-                uploaded_sources[record["id"]] = SlideSource(path)
-        registry.replace({**dict(registry), **uploaded_sources})
+                source = SlideSource(path)
+                if uploaded_sources.get(record["id"]) != source:
+                    uploaded_sources[record["id"]] = source
+                    changed = True
+        if changed:
+            registry.replace({**dict(registry), **uploaded_sources})
 
     load_private_uploads()
 
@@ -889,42 +895,148 @@ def create_app(
             headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
         )
 
-    @app.get("/api/slides", name="list_slides")
-    async def list_slides(request: Request) -> list[dict[str, object]]:
-        load_private_uploads()
+    def refresh_slide_access() -> None:
         if file_access is not None:
+            load_private_uploads()
             file_access.refresh_groups()
-        # Keep directory browsing responsive even for large collections. Reading
-        # WSI metadata can be expensive, so defer it until a slide is selected.
-        records = []
+
+    def slide_visible(request: Request, slide_id: str) -> bool:
+        return (
+            slide_id in registry
+            and slide_id not in app.state.trashed_slides
+            and (
+                file_access is None
+                or file_access.allowed_slide(request.state.user, slide_id)
+            )
+        )
+
+    def slide_record(request: Request, slide_id: str) -> dict[str, object]:
+        record: dict[str, object] = {
+            "id": slide_id,
+            "has_predictions": bool(overlay_registry.for_slide(slide_id)),
+        }
+        if slide_id in uploaded_sources:
+            uploaded = app.state.auth_store.uploaded(slide_id) if auth else None
+            display_name = (
+                uploaded["display_name"]
+                if uploaded
+                else uploaded_sources[slide_id].path.name
+            )
+            upload_info = personal_store.get(
+                namespace(request) or "local", "upload-info", slide_id
+            )
+            if upload_info:
+                display_name = upload_info["display_name"]
+            record["path"] = f"上传切片/{display_name}"
+        elif slide_id in relative_paths:
+            record["path"] = relative_paths[slide_id]
+        return record
+
+    def visible_slide_records(request: Request, query: str = ""):
         for slide_id in registry:
-            if slide_id in app.state.trashed_slides:
-                continue
-            if file_access is not None and not file_access.allowed_slide(
-                request.state.user, slide_id
+            # Filter discovered paths before doing per-slide permission checks.
+            if query and slide_id not in uploaded_sources and (
+                query not in slide_id.casefold()
+                and query not in relative_paths.get(slide_id, "").casefold()
             ):
                 continue
-            record: dict[str, object] = {
-                "id": slide_id,
-                "has_predictions": bool(overlay_registry.for_slide(slide_id)),
+            if not slide_visible(request, slide_id):
+                continue
+            record = slide_record(request, slide_id)
+            if not query or (
+                query in slide_id.casefold()
+                or query in str(record.get("path", "")).casefold()
+            ):
+                yield record
+
+    @app.get("/api/slide-selection")
+    async def select_slide(
+        request: Request,
+        slide: str = Query("", max_length=4096),
+        id_only: bool = False,
+    ) -> dict[str, object] | None:
+        refresh_slide_access()
+        if not slide and not id_only:
+            return next(visible_slide_records(request), None)
+        if slide_visible(request, slide):
+            return slide_record(request, slide)
+        if id_only:
+            return None
+        match = None
+        for slide_id in registry:
+            path = relative_paths.get(slide_id)
+            if slide_id not in uploaded_sources and slide not in (
+                path, path.rsplit("/", 1)[-1] if path else registry[slide_id].path.name,
+            ):
+                continue
+            if not slide_visible(request, slide_id):
+                continue
+            record = slide_record(request, slide_id)
+            public_path = record.get("path")
+            if public_path and slide not in (
+                public_path, str(public_path).rsplit("/", 1)[-1],
+            ):
+                continue
+            if match is not None:
+                return None
+            match = record
+        return match
+
+    @app.get("/api/slide-catalog")
+    async def slide_catalog(
+        request: Request,
+        q: str = Query("", max_length=4096),
+        folder: str | None = Query(None, max_length=4096),
+        offset: int = Query(0, ge=0),
+        limit: int = Query(50, ge=1, le=100),
+    ) -> dict[str, object]:
+        refresh_slide_access()
+        offset = min(offset, len(registry))
+        if folder is not None:
+            folders: set[str] = set()
+            prefix = f"{folder}/" if folder else ""
+
+            def folder_records():
+                count = 0
+                for slide_id in registry:
+                    path = (
+                        "上传切片/" if slide_id in uploaded_sources
+                        else relative_paths.get(slide_id, slide_id)
+                    )
+                    if not path.startswith(prefix):
+                        continue
+                    child, separator, _ = path[len(prefix):].partition("/")
+                    if separator:
+                        if offset == 0 and child not in folders and slide_visible(
+                            request, slide_id
+                        ):
+                            folders.add(child)
+                    elif count <= offset + limit and slide_visible(request, slide_id):
+                        if count >= offset:
+                            yield slide_record(request, slide_id)
+                        count += 1
+                    if offset and count >= offset + limit + 1:
+                        break
+
+            # Uploaded slides share a virtual folder. Its leaves have no subfolder.
+            records = list(folder_records())
+            return {
+                "folders": sorted(folders, key=lambda name: (name.casefold(), name)),
+                "records": records[:limit],
+                "has_more": len(records) > limit,
             }
-            if slide_id in uploaded_sources:
-                uploaded = app.state.auth_store.uploaded(slide_id) if auth else None
-                display_name = (
-                    uploaded["display_name"]
-                    if uploaded
-                    else uploaded_sources[slide_id].path.name
-                )
-                upload_info = personal_store.get(
-                    namespace(request) or "local", "upload-info", slide_id
-                )
-                if upload_info:
-                    display_name = upload_info["display_name"]
-                record["path"] = f"上传切片/{display_name}"
-            elif slide_id in relative_paths:
-                record["path"] = relative_paths[slide_id]
-            records.append(record)
-        return records
+
+        matching = visible_slide_records(request, q.strip().casefold())
+        records = list(islice(matching, offset, offset + limit + 1))
+        return {
+            "records": records[:limit],
+            "has_more": len(records) > limit,
+        }
+
+    @app.get("/api/slides", name="list_slides")
+    async def list_slides(request: Request) -> list[dict[str, object]]:
+        refresh_slide_access()
+        return list(visible_slide_records(request))
 
     async def finish_upload(
         request: Request,

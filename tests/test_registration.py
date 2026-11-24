@@ -451,6 +451,53 @@ async def test_group_grants_and_private_files_survive_restart(site):
 
 
 @pytest.mark.anyio
+async def test_slide_selection_and_catalog_only_return_visible_slides(site):
+    app, admin, _ = site
+    (group_a,) = [
+        group for group in (await admin.get("/api/groups")).json()["groups"]
+        if group["name"] == "group-a"
+    ]
+    assert (await admin.get("/api/slide-selection?slide=case.png")).json() is None
+    first = (await admin.get("/api/slide-catalog?limit=1")).json()
+    second = (await admin.get("/api/slide-catalog?limit=1&offset=1")).json()
+    assert first["has_more"] and second["has_more"]
+    assert first["records"][0]["id"] == "group-a_case.png"
+    assert second["records"][0]["id"] == "group-b_case.png"
+    assert (await admin.get("/api/slide-catalog?limit=101")).status_code == 422
+
+    async with client_for(app) as alice:
+        await register(alice, "alice")
+        await approve(admin, "alice", [group_a["id"]])
+        await login(alice, "alice")
+        expected = first["records"][0]
+        for value in ("", "case.png", "group-a/case.png", "group-a_case.png"):
+            result = await alice.get("/api/slide-selection", params={"slide": value})
+            assert result.json() == expected
+        for value in ("group-b/case.png", "group-b_case.png", "root-only.png"):
+            result = await alice.get("/api/slide-selection", params={"slide": value})
+            assert result.json() is None
+        strict = await alice.get(
+            "/api/slide-selection", params={"slide": "case.png", "id_only": "true"}
+        )
+        assert strict.json() is None
+        assert (await alice.get("/api/slide-catalog?q=CASE")).json() == {
+            "records": [expected], "has_more": False,
+        }
+        assert (await alice.get("/api/slide-catalog?q=group-b")).json() == {
+            "records": [], "has_more": False,
+        }
+        assert (await alice.get("/api/slide-catalog?folder=")).json() == {
+            "folders": ["group-a"], "records": [], "has_more": False,
+        }
+        assert (await alice.get("/api/slide-catalog?folder=group-a")).json() == {
+            "folders": [], "records": [expected], "has_more": False,
+        }
+        assert (await alice.get("/api/slide-catalog?folder=group-b")).json() == {
+            "folders": [], "records": [], "has_more": False,
+        }
+
+
+@pytest.mark.anyio
 async def test_group_directory_identity_survives_rename_but_not_replacement(site):
     app, admin, tmp_path = site
     original = next(
@@ -470,8 +517,13 @@ async def test_group_directory_identity_survives_rename_but_not_replacement(site
             if g["name"] == "renamed"
         )
         assert renamed_group["id"] == original["id"]
-        await alice.get("/api/slides")
-        records = (await alice.get("/api/slides")).json()
+        # Directory updates are published asynchronously by the watcher.
+        deadline = time.monotonic() + 6
+        while True:
+            records = (await alice.get("/api/slides")).json()
+            if records or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.05)
         assert [r["id"] for r in records] == ["renamed_case.png"]
         renamed.rename(tmp_path / "retired-group")
         renamed.mkdir()
