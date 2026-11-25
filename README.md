@@ -177,19 +177,20 @@ export LD_LIBRARY_PATH="$sdpc_libs:$sdpc_libs/ffmpeg:$sdpc_libs/jpeg${LD_LIBRARY
 ./.venv/bin/wsi-patchkit-viewer --slide "sample=/path/to/sample.sdpc"
 ```
 
-## KFB to TIFF conversion
+## Whole-slide format conversion
 
-Convert a KFB file to tiled BigTIFF with its native pyramid and MPP metadata:
+Convert KFB and SDPC slides to tiled BigTIFF with their native pyramid and MPP metadata.
+For SDPC on Linux, configure the OpenSDPC library path as shown above if required.
 
 ```bash
-uv run --extra tiff-codecs kfb-to-tiff /data/slides/sample.kfb /data/tiff/sample.tiff --workers 4
+uv run wsi-convert /data/slides/sample.kfb /data/tiff/sample.tiff
+uv run wsi-convert /data/slides/sample.sdpc /data/tiff/sample.tiff --compression deflate
 ```
 
-Compatible JPEG tiles are copied without decoding or re-encoding. Other tiles
-are converted using independent worker readers with a bounded tile queue.
-Use `--compression deflate` for lossless decoded RGB pixels, or provide input
-and output directories with `--recursive --jobs 2` for parallel batch conversion.
-See [KFB conversion usage and performance options](docs/KFB_TO_TIFF.md).
+Compatible KFB JPEG tiles are copied directly. Use `--compression deflate` to
+preserve decoded RGB pixels, or provide input and output directories with
+`--recursive --jobs 2` to convert a mixed batch in parallel.
+See [conversion usage and performance options](docs/SLIDE_CONVERSION.md).
 
 ## Browser WSI viewer
 

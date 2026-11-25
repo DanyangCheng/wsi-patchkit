@@ -10,13 +10,13 @@ import pytest
 import tifffile
 from PIL import Image
 
-from wsi_patchkit.io.kfbslide import KfbSlideReader
-from wsi_patchkit.io.tiff import TiffReader
-from wsi_patchkit.kfb_to_tiff import (
+from wsi_patchkit.convert import (
     _bounded_map,
-    convert_kfb_to_tiff,
+    convert_to_tiff,
     main,
 )
+from wsi_patchkit.io.kfbslide import KfbSlideReader
+from wsi_patchkit.io.tiff import TiffReader
 
 
 def _write_kfb(
@@ -94,7 +94,7 @@ def _write_kfb(
 def test_lossless_pyramid_matches_kfb_pixels(tmp_path, workers, compression):
     source, output = tmp_path / "slide.kfb", tmp_path / "slide.tiff"
     _write_kfb(source, missing=True)
-    result = convert_kfb_to_tiff(
+    result = convert_to_tiff(
         source, output, workers=workers, buffer_tiles=2, compression=compression
     )
     assert result.tiles == 24
@@ -127,7 +127,7 @@ def test_jpeg_copy_preserves_original_bitstreams_and_pixels(tmp_path, sampling):
     pytest.importorskip("imagecodecs")
     source, output = tmp_path / "slide.kfb", tmp_path / "slide.tiff"
     originals = _write_kfb(source, dimensions=(64, 64), scales=(40,), sampling=sampling)
-    result = convert_kfb_to_tiff(source, output, workers=3, verify_jpeg=True)
+    result = convert_to_tiff(source, output, workers=3, verify_jpeg=True)
     assert result.copied_tiles == result.tiles == 4
     with tifffile.TiffFile(output) as tif, output.open("rb") as handle:
         page = tif.pages[0]
@@ -150,7 +150,7 @@ def test_jpeg_edges_missing_tiles_and_reencode(tmp_path):
     _write_kfb(source, missing=True)
     for reencode in (False, True):
         output = tmp_path / f"{reencode}.tiff"
-        result = convert_kfb_to_tiff(source, output, workers=3, reencode=reencode)
+        result = convert_to_tiff(source, output, workers=3, reencode=reencode)
         assert (result.copied_tiles == 0) == reencode
         with tifffile.TiffFile(output) as tif:
             assert [
@@ -173,9 +173,7 @@ def test_corrupt_index_is_repaired(tmp_path, workers, compression):
     _write_kfb(pristine)
     _write_kfb(source, bad_size=True)
     output = tmp_path / "repaired.tiff"
-    result = convert_kfb_to_tiff(
-        source, output, compression=compression, workers=workers
-    )
+    result = convert_to_tiff(source, output, compression=compression, workers=workers)
     with KfbSlideReader() as reader, TiffReader() as converted:
         actual = converted.read_region(output, (0, 0), 0, (149, 101))
         if compression == "deflate":
@@ -192,18 +190,18 @@ def test_failed_conversion_keeps_existing_output_and_removes_partial(tmp_path):
     _write_kfb(source)
     output.write_bytes(b"existing result")
     with pytest.raises(FileExistsError):
-        convert_kfb_to_tiff(source, output, compression="none")
+        convert_to_tiff(source, output, compression="none")
 
     def fail(_):
         raise RuntimeError("simulated failure")
 
     with pytest.raises(RuntimeError, match="simulated failure"):
-        convert_kfb_to_tiff(
+        convert_to_tiff(
             source, output, compression="deflate", overwrite=True, progress=fail
         )
     assert output.read_bytes() == b"existing result"
     assert not list(tmp_path.glob("*.partial"))
-    convert_kfb_to_tiff(source, output, compression="none", overwrite=True)
+    convert_to_tiff(source, output, compression="none", overwrite=True)
     with tifffile.TiffFile(output) as tif:
         assert tif.is_bigtiff
 
@@ -211,7 +209,7 @@ def test_failed_conversion_keeps_existing_output_and_removes_partial(tmp_path):
 def test_retiling_and_level0_only(tmp_path):
     source, output = tmp_path / "slide.kfb", tmp_path / "slide.tiff"
     _write_kfb(source)
-    result = convert_kfb_to_tiff(
+    result = convert_to_tiff(
         source, output, tile_size=64, compression="none", level0_only=True
     )
     assert result.tiles == 6
@@ -255,7 +253,7 @@ def test_tile_progress_spans_exported_levels(tmp_path, level0_only, total):
     source, output = tmp_path / "slide.kfb", tmp_path / "slide.tiff"
     _write_kfb(source)
     updates = []
-    result = convert_kfb_to_tiff(
+    result = convert_to_tiff(
         source,
         output,
         workers=3,
@@ -296,4 +294,4 @@ def test_bounded_map_does_not_eagerly_submit_entire_slide():
 )
 def test_invalid_options(tmp_path, kwargs):
     with pytest.raises(ValueError):
-        convert_kfb_to_tiff(tmp_path / "input.kfb", tmp_path / "output.tiff", **kwargs)
+        convert_to_tiff(tmp_path / "input.kfb", tmp_path / "output.tiff", **kwargs)

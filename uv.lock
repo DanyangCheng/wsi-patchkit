@@ -2202,6 +2202,9 @@ name = "wsi-patchkit"
 version = "0.3.0"
 source = { editable = "." }
 dependencies = [
+    { name = "imagecodecs", version = "2025.3.30", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version < '3.11'" },
+    { name = "imagecodecs", version = "2026.3.6", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version == '3.11.*'" },
+    { name = "imagecodecs", version = "2026.8.16", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version >= '3.12'" },
     { name = "kfbslide" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version == '3.11.*'" },
@@ -2218,11 +2221,6 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-tiff-codecs = [
-    { name = "imagecodecs", version = "2025.3.30", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version < '3.11'" },
-    { name = "imagecodecs", version = "2026.3.6", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version == '3.11.*'" },
-    { name = "imagecodecs", version = "2026.8.16", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version >= '3.12'" },
-]
 torch = [
     { name = "torch" },
 ]
@@ -2243,7 +2241,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.115" },
-    { name = "imagecodecs", marker = "extra == 'tiff-codecs'", specifier = ">=2024.1.1" },
+    { name = "imagecodecs", specifier = ">=2024.1.1" },
     { name = "kfbslide", specifier = ">0.3.3" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "opensdpc", editable = "/13_data/cdy/Projects/opensdpc" },
@@ -2257,7 +2255,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'web'", specifier = ">=0.30" },
     { name = "watchfiles", marker = "extra == 'web'", specifier = ">=1.0" },
 ]
-provides-extras = ["torch", "web", "tiff-codecs"]
+provides-extras = ["torch", "web"]
 
 [package.metadata.requires-dev]
 dev = [

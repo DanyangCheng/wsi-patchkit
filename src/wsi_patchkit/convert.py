@@ -1,4 +1,4 @@
-"""Stream KFB slides into tiled BigTIFF, retaining native pyramid levels."""
+"""Convert whole-slide image formats while retaining native pyramid levels."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import zlib
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Executor, ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -26,12 +26,16 @@ from PIL import Image, JpegImagePlugin
 from tqdm import tqdm
 
 from .io._color import image_to_rgb
+from .io.base import SlideReader
 from .io.kfbslide import KfbSlideReader
+from .io.sdpc import SdpcReader
 from .types import LevelInfo
 
 _T = TypeVar("_T")
 _R = TypeVar("_R")
 _SAMPLING = {0: (1, 1), 1: (2, 1), 2: (2, 2)}
+_INPUT_READERS = {".kfb": KfbSlideReader, ".sdpc": SdpcReader}
+_TIFF_SUFFIXES = (".tif", ".tiff")
 
 
 def _bounded_map(
@@ -116,7 +120,7 @@ class ConversionResult:
     output_bytes: int
 
 
-def convert_kfb_to_tiff(
+def convert_to_tiff(
     source: str | Path,
     output: str | Path,
     *,
@@ -135,9 +139,9 @@ def convert_kfb_to_tiff(
 ) -> ConversionResult:
     """Convert without materializing a full slide or sharing reader handles.
 
-    JPEG mode copies compatible native JPEGs byte-for-byte; other tiles are
-    encoded with Pillow. ``reencode`` applies ``quality`` to every tile.
-    Deflate and none preserve pixels returned by KfbSlideReader. Associated
+    JPEG mode copies compatible native KFB JPEGs byte-for-byte; other tiles
+    are encoded with Pillow. ``reencode`` applies ``quality`` to every tile.
+    Deflate and none preserve pixels returned by the source reader. Associated
     label/macro images are not exported. Output is always tiled BigTIFF.
     ``tile_progress(completed, total)`` reports tiles across all exported levels.
     """
@@ -154,7 +158,7 @@ def convert_kfb_to_tiff(
             tifffile.TIFF.COMPRESSORS[7]
         except KeyError as error:
             raise ImportError(
-                "JPEG TIFF requires imagecodecs; run uv sync --extra tiff-codecs "
+                "JPEG TIFF requires imagecodecs; run uv sync "
                 "or use --compression deflate"
             ) from error
     source, output = Path(source).resolve(), Path(output).resolve()
@@ -162,8 +166,10 @@ def convert_kfb_to_tiff(
         raise ValueError("source and output must be different files")
     if not source.is_file():
         raise FileNotFoundError(source)
-    if source.suffix.lower() != ".kfb":
-        raise ValueError("source must be a .kfb file")
+    suffix = source.suffix.lower()
+    reader_type = _INPUT_READERS.get(suffix)
+    if reader_type is None:
+        raise ValueError(f"unsupported source format: {source.suffix or '(no suffix)'}")
     if output.exists() and not overwrite:
         raise FileExistsError(output)
     signature = source.stat().st_size, source.stat().st_mtime_ns
@@ -177,32 +183,44 @@ def convert_kfb_to_tiff(
     Image.init()  # Initialize Pillow plugins before entering worker threads.
     completed = copied = 0
     temporary: Path | None = None
-    worker_readers: list[KfbSlideReader] = []
+    worker_readers: list[SlideReader] = []
     local = threading.local()
     readers_lock = threading.Lock()
 
-    def make_reader() -> KfbSlideReader:
-        return KfbSlideReader(
-            cache_size=1, index_cache_dir=cache_dir, tile_cache_size=0
-        )
+    def make_reader() -> SlideReader:
+        if reader_type is KfbSlideReader:
+            return KfbSlideReader(
+                cache_size=1, index_cache_dir=cache_dir, tile_cache_size=0
+            )
+        return reader_type(cache_size=1)
 
-    def initialize_worker() -> None:
-        reader = make_reader()
+    def open_worker_reader() -> None:
+        worker_reader = make_reader()
         try:
-            local.slide = reader._slide(str(source))
+            local.slide = (
+                worker_reader._slide(str(source))
+                if isinstance(worker_reader, KfbSlideReader)
+                else None
+            )
         except BaseException:
-            reader.close()
+            worker_reader.close()
             raise
+        local.reader = worker_reader
         with readers_lock:
-            worker_readers.append(reader)
+            worker_readers.append(worker_reader)
 
     try:
         with ExitStack() as stack:
-            reader = stack.enter_context(make_reader())
-            metadata = reader.metadata(source)  # Build the shared index once.
-            slide = reader._slide(str(source))
+            reader = stack.enter_context(closing(make_reader()))
+            metadata = reader.metadata(source)  # Also primes the KFB index.
             levels = metadata.levels[:1] if level0_only else metadata.levels
-            native_tile = int(slide._index.tile_size)
+            slide = (
+                reader._slide(str(source))
+                if isinstance(reader, KfbSlideReader)
+                else None
+            )
+            copy_jpeg = slide is not None and compression == "jpeg" and not reencode
+            native_tile = int(slide._index.tile_size) if slide is not None else 512
             tile = tile_size or (
                 native_tile if native_tile >= 16 and native_tile % 16 == 0 else 512
             )
@@ -216,13 +234,10 @@ def convert_kfb_to_tiff(
             limit = buffer_tiles if buffer_tiles is not None else workers * 2
             executor = None
             if workers > 1:
-                executor = stack.enter_context(
-                    ThreadPoolExecutor(
-                        max_workers=workers, initializer=initialize_worker
-                    )
-                )
+                executor = stack.enter_context(ThreadPoolExecutor(max_workers=workers))
             else:
                 local.slide = slide
+                local.reader = reader
             descriptor, filename = tempfile.mkstemp(
                 prefix=f".{output.name}.", suffix=".partial", dir=output.parent
             )
@@ -234,7 +249,7 @@ def convert_kfb_to_tiff(
                 columns, rows = math.ceil(width / tile), math.ceil(height / tile)
                 total = columns * rows
                 sampling = 2
-                if compression == "jpeg" and not reencode:
+                if copy_jpeg:
                     sample = _native_jpeg(slide, level.level, 0, 0, tile)
                     if sample is not None:
                         native_sampling = _jpeg_sampling(sample, tile)
@@ -250,9 +265,11 @@ def convert_kfb_to_tiff(
                     height: int = height,
                     sampling: int = sampling,
                 ) -> tuple[bytes, bool]:
+                    if not hasattr(local, "reader"):
+                        open_worker_reader()
                     worker_slide = local.slide
                     x, y = index % columns * tile, index // columns * tile
-                    if compression == "jpeg" and not reencode:
+                    if copy_jpeg:
                         jpeg = _native_jpeg(worker_slide, level.level, x, y, tile)
                         if (
                             jpeg is not None
@@ -261,14 +278,17 @@ def convert_kfb_to_tiff(
                         ):
                             return jpeg, True
                     # read_region uses level-0 coordinates; ceil avoids shifting
-                    # a tile left/up at non-integral KFB downsample factors.
-                    ds = float(worker_slide.level_downsamples[level.level])
-                    image = worker_slide.read_region(
-                        (math.ceil(x * ds), math.ceil(y * ds)),
-                        level.level,
-                        (min(tile, width - x), min(tile, height - y)),
+                    # a tile left/up at non-integral downsample factors.
+                    ds_x, ds_y = level.downsample
+                    location = math.ceil(x * ds_x), math.ceil(y * ds_y)
+                    size = min(tile, width - x), min(tile, height - y)
+                    pixels = (
+                        local.reader.read_region(source, location, level.level, size)
+                        if worker_slide is None
+                        else image_to_rgb(
+                            worker_slide.read_region(location, level.level, size)
+                        )
                     )
-                    pixels = image_to_rgb(image)
                     padded = np.full((tile, tile, 3), 255, dtype=np.uint8)
                     padded[: pixels.shape[0], : pixels.shape[1]] = pixels
                     if compression == "jpeg":
@@ -320,7 +340,7 @@ def convert_kfb_to_tiff(
                 description = (
                     json.dumps(
                         {
-                            "source_format": "kfb",
+                            "source_format": suffix[1:],
                             "source_name": source.name,
                             "properties": dict(metadata.properties),
                         },
@@ -345,11 +365,11 @@ def convert_kfb_to_tiff(
                     resolutionunit="CENTIMETER" if resolution else None,
                     description=description,
                     metadata=None,
-                    software="wsi-patchkit kfb-to-tiff",
+                    software="wsi-patchkit convert",
                 )
         stat = source.stat()
         if (stat.st_size, stat.st_mtime_ns) != signature:
-            raise OSError("source KFB changed during conversion")
+            raise OSError("source slide changed during conversion")
         if overwrite:
             os.replace(temporary, output)
         else:
@@ -372,12 +392,21 @@ def convert_kfb_to_tiff(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="KFB file or input directory")
+    input_suffixes = tuple(_INPUT_READERS)
+    parser.add_argument(
+        "source",
+        type=Path,
+        help=f"input file ({', '.join(input_suffixes)}) or directory",
+    )
     parser.add_argument("output", type=Path, help="TIFF file or output directory")
     parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--jobs", type=int, default=1, help="concurrent files")
     parser.add_argument("--buffer-tiles", type=int, help="in-flight tiles per file")
-    parser.add_argument("--tile-size", type=int, help="default: native KFB tile size")
+    parser.add_argument(
+        "--tile-size",
+        type=int,
+        help="default: native KFB tile size when usable, else 512",
+    )
     parser.add_argument(
         "--compression", choices=("jpeg", "deflate", "none"), default="jpeg"
     )
@@ -388,17 +417,19 @@ def main(argv: list[str] | None = None) -> int:
         help="JPEG quality for re-encoded tiles (1-100)",
     )
     parser.add_argument(
-        "--reencode", action="store_true", help="decode and re-encode every JPEG tile"
+        "--reencode", action="store_true", help="disable native KFB JPEG tile copying"
     )
     parser.add_argument(
         "--verify-jpeg",
         action="store_true",
-        help="fully decode copied JPEGs to detect damaged pixels",
+        help="fully decode copied KFB JPEGs to check for damage",
     )
     parser.add_argument("--level0-only", action="store_true")
     parser.add_argument("--recursive", action="store_true")
     parser.add_argument("--overwrite", action="store_true")
-    parser.add_argument("--index-cache-dir", type=Path)
+    parser.add_argument(
+        "--index-cache-dir", type=Path, help="KFB index cache directory"
+    )
     args = parser.parse_args(argv)
     if args.jobs < 1 or args.workers < 1:
         parser.error("--jobs and --workers must be positive")
@@ -411,18 +442,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.source.is_dir():
         entries = args.source.rglob("*") if args.recursive else args.source.iterdir()
         sources = sorted(
-            path for path in entries if path.is_file() and path.suffix.lower() == ".kfb"
+            path
+            for path in entries
+            if path.is_file() and path.suffix.lower() in input_suffixes
         )
         tasks = [
             (path, args.output / path.relative_to(args.source).with_suffix(".tiff"))
             for path in sources
         ]
     elif args.source.is_file():
+        if args.source.suffix.lower() not in input_suffixes:
+            parser.error(f"unsupported source format: {args.source.name}")
+        if args.output.suffix.lower() not in _TIFF_SUFFIXES:
+            parser.error("unsupported output format: use .tif or .tiff")
         tasks = [(args.source, args.output)]
     else:
         parser.error(f"source does not exist: {args.source}")
     if not tasks:
-        parser.error("no KFB files found")
+        parser.error(f"no supported input files found ({', '.join(input_suffixes)})")
     destinations = [str(output.resolve()).casefold() for _, output in tasks]
     if len(set(destinations)) != len(destinations):
         parser.error("multiple inputs map to the same TIFF output")
@@ -458,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
             bar.update(completed - bar.n)
 
         try:
-            result = convert_kfb_to_tiff(
+            result = convert_to_tiff(
                 source,
                 output,
                 workers=args.workers,

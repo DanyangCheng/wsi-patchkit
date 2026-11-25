@@ -1,6 +1,6 @@
 # 全切片格式转换
 
-`wsi-patchkit-convert` 支持 KFB 和 SDPC 输入，输出分块 BigTIFF。
+`wsi-convert` 支持 KFB 和 SDPC 输入，输出分块 BigTIFF。
 默认保留源切片的原生金字塔层、各层尺寸、MPP 和读取器提供的扫描属性。
 输出范围为切片金字塔，标签图和宏观图等关联图像不包含在内。
 
@@ -9,8 +9,8 @@
 在项目根目录运行：
 
 ```powershell
-uv run wsi-patchkit-convert D:/slides/sample.kfb D:/tiff/sample.tiff --workers 4
-uv run wsi-patchkit-convert /data/slides/sample.sdpc /data/tiff/sample.tif --compression deflate
+uv run wsi-convert D:/slides/sample.kfb D:/tiff/sample.tiff --workers 4
+uv run wsi-convert /data/slides/sample.sdpc /data/tiff/sample.tif --compression deflate
 ```
 
 也可以直接以 Python 模块运行：
@@ -68,7 +68,7 @@ KFB 文件约 18.9 MiB。以下时间包含 TIFF 写入；第一次复制还包�
 ## 批量并行转换
 
 ```powershell
-uv run wsi-patchkit-convert D:/slides D:/tiff --recursive --jobs 2 --workers 4
+uv run wsi-convert D:/slides D:/tiff --recursive --jobs 2 --workers 4
 ```
 
 输入目录选择 `.kfb` 和 `.sdpc` 文件，扩展名大小写不敏感。`--recursive` 包含子目录，

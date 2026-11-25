@@ -31,6 +31,7 @@ dependencies = [
   "pytest>=9.1.1",
   "kfbslide>0.3.3",
   "tqdm>=4.70.1",
+  "imagecodecs>=2024.1.1",
   "opensdpc",
 ]
 
@@ -41,13 +42,13 @@ web = [
     "uvicorn[standard]>=0.30",
     "watchfiles>=1.0",
 ]
-tiff-codecs = ["imagecodecs>=2024.1.1"]
 
 [project.scripts]
 patchkit-password-hash = "wsi_patchkit.web.auth:password_hash_main"
 patchkit-web = "wsi_patchkit.web.__main__:main"
 wsi-patchkit-viewer = "wsi_patchkit.web.__main__:main"
-kfb-to-tiff = "wsi_patchkit.kfb_to_tiff:main"
+wsi-convert = "wsi_patchkit.convert:main"
+kfb-to-tiff = "wsi_patchkit.convert:main"
 
 [dependency-groups]
 dev = [
