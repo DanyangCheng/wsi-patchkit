@@ -31,6 +31,7 @@ dependencies = [
   "pytest>=9.1.1",
   "kfbslide>0.3.3",
   "tqdm>=4.70.1",
+  "opensdpc",
 ]
 
 [project.optional-dependencies]
@@ -58,6 +59,9 @@ dev = [
 
 [tool.uv.build-backend]
 module-name = "wsi_patchkit"
+
+[tool.uv.sources]
+opensdpc = { path = "/13_data/cdy/Projects/opensdpc", editable = true }
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers"

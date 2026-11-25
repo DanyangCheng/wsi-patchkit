@@ -30,6 +30,7 @@ SLIDE_EXTENSIONS = IMAGE_EXTENSIONS | frozenset(
         ".tiff",
         ".vms",
         ".vmu",
+        ".sdpc",
     }
 )
 

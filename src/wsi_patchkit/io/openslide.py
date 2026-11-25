@@ -54,7 +54,7 @@ class OpenSlideReader:
         if slide is None:
             try:
                 slide = self._open_slide(path)
-            except self._openslide.OpenSlideError as error:
+            except self._backend_errors as error:
                 raise OSError(f"unable to open slide {path}: {error}") from error
             self._slides[path] = slide
             self._signatures[path] = signature
@@ -68,6 +68,22 @@ class OpenSlideReader:
 
     def _open_slide(self, path: str) -> Any:
         return self._openslide.OpenSlide(path)
+
+    @property
+    def _backend_errors(self) -> tuple[type[Exception], ...]:
+        return (self._openslide.OpenSlideError,)
+
+    def _properties(self, slide: Any) -> dict[str, str]:
+        return {str(key): str(value) for key, value in slide.properties.items()}
+
+    def _read_slide_region(
+        self,
+        slide: Any,
+        location: tuple[int, int],
+        level: int,
+        size: tuple[int, int],
+    ) -> Any:
+        return slide.read_region(location, level, size)
 
     def _level_downsample(
         self,
@@ -88,12 +104,12 @@ class OpenSlideReader:
     ) -> SlideMetadata:
         resolved = self._path(path)
         slide = self._slide(resolved)
-        properties = {str(key): str(value) for key, value in slide.properties.items()}
+        properties = self._properties(slide)
         if source_mpp is not None:
             base_mpp = as_mpp(source_mpp, name="source_mpp")
         else:
-            x_value = properties.get(self._openslide.PROPERTY_NAME_MPP_X)
-            y_value = properties.get(self._openslide.PROPERTY_NAME_MPP_Y)
+            x_value = properties.get("openslide.mpp-x")
+            y_value = properties.get("openslide.mpp-y")
             base_mpp = (
                 None
                 if x_value is None or y_value is None
@@ -130,7 +146,7 @@ class OpenSlideReader:
             resolved,
             tuple(levels),
             mpp=base_mpp,
-            vendor=properties.get(self._openslide.PROPERTY_NAME_VENDOR),
+            vendor=properties.get("openslide.vendor"),
             properties=properties,
         )
 
@@ -146,12 +162,14 @@ class OpenSlideReader:
         if width < 1 or height < 1:
             raise ValueError("region size must be positive")
         try:
-            image = self._slide(resolved).read_region(
-                tuple(map(int, location)),
+            x, y = map(int, location)
+            image = self._read_slide_region(
+                self._slide(resolved),
+                (x, y),
                 int(level),
                 (width, height),
             )
-        except self._openslide.OpenSlideError as error:
+        except self._backend_errors as error:
             raise OSError(
                 f"unable to read slide region from {resolved}: {error}"
             ) from error

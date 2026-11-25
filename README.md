@@ -3,7 +3,7 @@
 `wsi-patchkit` is a small, backend-neutral library for reading patches from
 whole-slide images (WSIs). Version 0.3 provides:
 
-- ordinary image (Pillow), TIFF, KFB, and OpenSlide readers with a common coordinate contract;
+- ordinary image (Pillow), TIFF, KFB, SDPC, and OpenSlide readers with a common coordinate contract;
 - physical-resolution (MPP) metadata and level selection;
 - strict continuous physical requests, output grids, and IO-free sampling plans;
 - exact synchronous nearest/bilinear/bicubic/area reads with physical-center valid masks;
@@ -161,6 +161,20 @@ PyTorch integration is isolated in another extra:
 
 ```bash
 uv sync --extra torch
+```
+
+## SDPC reader on Linux
+
+`AutoSlideReader` selects `SdpcReader` for `.sdpc` files. For OpenSDPC
+installations that require a native library search path, configure it before
+starting the Python process. The package location also works for an editable
+OpenSDPC installation.
+
+```bash
+sdpc_libs="$(./.venv/bin/python -c 'from importlib.util import find_spec; from pathlib import Path; print(Path(find_spec("opensdpc").origin).parent / "LINUX")')"
+export LD_LIBRARY_PATH="$sdpc_libs:$sdpc_libs/ffmpeg:$sdpc_libs/jpeg${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+./.venv/bin/python -c 'import opensdpc'
+./.venv/bin/wsi-patchkit-viewer --slide "sample=/path/to/sample.sdpc"
 ```
 
 ## KFB to TIFF conversion

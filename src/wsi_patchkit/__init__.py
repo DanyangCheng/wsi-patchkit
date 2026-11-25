@@ -19,6 +19,7 @@ from .io import (
     ImageReader,
     KfbSlideReader,
     OpenSlideReader,
+    SdpcReader,
     SlideReader,
     TiffReader,
 )
@@ -77,6 +78,7 @@ __all__ = [
     "OutputGrid",
     "SamplingLimits",
     "SamplingPlan",
+    "SdpcReader",
     "plan_physical_read",
     "Size",
     "AutoSlideReader",

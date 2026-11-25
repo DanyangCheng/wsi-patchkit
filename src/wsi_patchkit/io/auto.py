@@ -13,6 +13,7 @@ from .base import SlideReader
 from .image import IMAGE_EXTENSIONS, ImageReader
 from .kfbslide import KfbSlideReader
 from .openslide import OpenSlideReader
+from .sdpc import SdpcReader
 from .tiff import TiffReader
 
 _TIFF_SUFFIXES = {".tif", ".tiff", ".btf", ".btiff"}
@@ -39,6 +40,7 @@ class AutoSlideReader:
         self._tiff = TiffReader(cache_size=cache_size)
         self._image: ImageReader | None = None
         self._kfb: KfbSlideReader | None = None
+        self._sdpc: SdpcReader | None = None
         self._openslide: OpenSlideReader | None = None
         self._tiff_routes: dict[str, bool] = {}
 
@@ -57,11 +59,16 @@ class AutoSlideReader:
             return bool(tif.is_svs or description.lstrip().startswith("Aperio"))
 
     def _reader(self, path: str | Path) -> SlideReader:
-        if Path(path).suffix.lower() in IMAGE_EXTENSIONS:
+        suffix = Path(path).suffix.lower()
+        if suffix in IMAGE_EXTENSIONS:
             if self._image is None:
                 self._image = ImageReader(cache_size=self.cache_size)
             return self._image
-        if Path(path).suffix.lower() in _KFB_SUFFIXES:
+        if suffix == ".sdpc":
+            if self._sdpc is None:
+                self._sdpc = SdpcReader(cache_size=self.cache_size)
+            return self._sdpc
+        if suffix in _KFB_SUFFIXES:
             if self._kfb is None:
                 self._kfb = KfbSlideReader(
                     cache_size=self.cache_size,
@@ -69,7 +76,7 @@ class AutoSlideReader:
                     tile_cache_size=self.kfb_tile_cache_size,
                 )
             return self._kfb
-        if Path(path).suffix.lower() in _TIFF_SUFFIXES:
+        if suffix in _TIFF_SUFFIXES:
             resolved = str(Path(path).resolve())
             is_aperio = self._tiff_routes.get(resolved)
             if is_aperio is None:
@@ -107,6 +114,9 @@ class AutoSlideReader:
         if self._kfb is not None:
             self._kfb.close()
             self._kfb = None
+        if self._sdpc is not None:
+            self._sdpc.close()
+            self._sdpc = None
         if self._openslide is not None:
             self._openslide.close()
             self._openslide = None
