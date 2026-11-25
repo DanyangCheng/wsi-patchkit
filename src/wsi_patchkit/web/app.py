@@ -10,7 +10,7 @@ import os
 import re
 import tempfile
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from io import BytesIO
@@ -51,6 +51,7 @@ from .crops import CropJobQueue, crop_output
 from .detections import DetectionOverlay, bounds
 from .exporters import CropBundle, ExporterRegistry
 from .heatmaps import HeatmapOverlay, HeatmapStyle
+from .overlay_reload import OverlayDirectoryScanner
 from .overlays import RGBA, IndexedOverlay, OverlayRegistry, OverlayRenderer
 from .personal_store import PersonalStore
 from .registry import SlideRegistry, SlideSource, valid_public_id
@@ -285,6 +286,9 @@ def create_app(
         Mapping[str, IndexedOverlay | HeatmapOverlay | DetectionOverlay | str | Path],
     ]
     | None = None,
+    overlay_paths: Sequence[str | Path] = (),
+    overlay_roots: Sequence[str | Path] = (),
+    overlay_scan_interval: float = 5.0,
     source_mpp: float | None = None,
     manifest_slide_id_aliases: Mapping[str, str] | None = None,
     reader: SlideReader | None = None,
@@ -310,6 +314,8 @@ def create_app(
     auth: AdminAuth | None = None,
 ) -> FastAPI:
     """Create a self-contained WSI viewer for an explicit slide registry."""
+    if not math.isfinite(overlay_scan_interval) or overlay_scan_interval < 0:
+        raise ValueError("overlay_scan_interval must be finite and non-negative")
     if tile_size < 1:
         raise ValueError("tile_size must be positive")
     if reader_cache_size < 1 or kfb_tile_cache_size < 0:
@@ -353,6 +359,20 @@ def create_app(
         slide_ids=tuple(registry),
         manifest_slide_id_aliases=manifest_slide_id_aliases,
     )
+    overlay_scanner = OverlayDirectoryScanner(overlay_paths, overlay_roots)
+    overlay_aliases = dict(manifest_slide_id_aliases or {})
+    reserved_overlays = {
+        (slide_id, layer.overlay_id) for slide_id, layer in overlay_registry
+    }
+    if overlay_paths or overlay_roots:
+        overlay_registry.replace_discovered(
+            overlay_scanner.scan(
+                registry,
+                aliases=overlay_aliases,
+                reserved=reserved_overlays,
+                initial=True,
+            )
+        )
     crop_directory = Path(crop_output_dir).expanduser().resolve()
     if reader is not None:
         renderer = TileRenderer(
@@ -410,16 +430,21 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        watcher = (
-            asyncio.create_task(watch_slide_directories(slide_scanner, refresh_slides))
-            if slide_scanner is not None and slide_scanner.directories
-            else None
-        )
+        watchers = []
+        if slide_scanner is not None and slide_scanner.directories:
+            watchers.append(
+                asyncio.create_task(
+                    watch_slide_directories(slide_scanner, refresh_slides)
+                )
+            )
+        if (overlay_paths or overlay_roots) and overlay_scan_interval > 0:
+            watchers.append(asyncio.create_task(watch_overlays()))
         try:
             yield
         finally:
-            if watcher is not None:
+            for watcher in watchers:
                 watcher.cancel()
+            for watcher in watchers:
                 with suppress(asyncio.CancelledError):
                     await watcher
             if auth is not None:
@@ -537,13 +562,39 @@ def create_app(
             slide_events.notify()
         return pending
 
+    def read_slide_metadata(source: SlideSource) -> tuple[SlideSource, SlideMetadata]:
+        metadata = renderer.metadata(source.path, source_mpp=source.source_mpp)
+        if metadata.mpp is None and default_mpp is not None:
+            source = SlideSource(source.path, source_mpp=default_mpp)
+            metadata = renderer.metadata(source.path, source_mpp=source.source_mpp)
+        return source, metadata
+
+    def validate_reloaded_overlay(
+        source: SlideSource, overlay: IndexedOverlay | HeatmapOverlay | DetectionOverlay
+    ) -> None:
+        _, metadata = read_slide_metadata(source)
+        overlay.validate_slide(metadata)
+
+    async def watch_overlays() -> None:
+        while True:
+            try:
+                snapshot = await discovery_workers.run(
+                    overlay_scanner.scan,
+                    dict(registry),
+                    aliases=overlay_aliases,
+                    reserved=reserved_overlays,
+                    validate=validate_reloaded_overlay,
+                )
+                if overlay_registry.replace_discovered(snapshot):
+                    slide_events.notify()
+            except (OSError, ValueError):
+                _LOGGER.exception("Unable to scan overlay directories")
+            await asyncio.sleep(overlay_scan_interval)
+
     def metadata_for(slide_id: str) -> tuple[SlideSource, SlideMetadata]:
         source = source_for(slide_id)
         try:
-            metadata = renderer.metadata(source.path, source_mpp=source.source_mpp)
-            if metadata.mpp is None and default_mpp is not None:
-                source = SlideSource(source.path, source_mpp=default_mpp)
-                metadata = renderer.metadata(source.path, source_mpp=source.source_mpp)
+            source, metadata = read_slide_metadata(source)
         except (ImportError, OSError, RuntimeError, ValueError, TiffFileError) as error:
             _LOGGER.exception("Unable to read registered slide %s", slide_id)
             raise HTTPException(
@@ -1418,7 +1469,11 @@ def create_app(
                 "extraQualities": ["default"],
                 "extraFeatures": ["regionByPx", "sizeByW", "sizeByWh"],
             },
-            headers={"Cache-Control": cache_control},
+            headers={
+                "Cache-Control": "private, no-cache"
+                if revision is None and overlay._loaded_cache_token is not None
+                else cache_control
+            },
         )
 
     @app.get(
@@ -1495,7 +1550,12 @@ def create_app(
                 status_code=422,
                 detail="registered overlay tile could not be rendered",
             ) from error
-        headers = {"Cache-Control": cache_control, "ETag": encoded.etag}
+        headers = {
+            "Cache-Control": "private, no-cache"
+            if revision is None and overlay._loaded_cache_token is not None
+            else cache_control,
+            "ETag": encoded.etag,
+        }
         if request.headers.get("if-none-match") == encoded.etag:
             return Response(status_code=304, headers=headers)
         return Response(encoded.content, media_type=encoded.media_type, headers=headers)

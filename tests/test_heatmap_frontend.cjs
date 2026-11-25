@@ -66,7 +66,7 @@ let source = fs.readFileSync('src/wsi_patchkit/web/static/app.js', 'utf8');
 source = source.replace('window.addEventListener("DOMContentLoaded", initialize);', `
   globalThis.testAPI = {
     setup(v,s) { viewer=v; currentSlide=s; populateOverlayControls(); },
-    controls: () => overlayControls, maskSelection: cropMaskSelection, loadInitiallyVisibleOverlays,
+    controls: () => overlayControls, maskSelection: cropMaskSelection, displayOverlays,
     entries: detectionItems, drawDetections, updateDetections, fetchDetections, clearDetections
   };
 `);
@@ -80,7 +80,7 @@ const record = {
     colormap: [[0, 0, 255, 255], [255, 0, 0, 255]]},
 };
 api.setup(viewer, {...slide, overlays: [record]});
-api.loadInitiallyVisibleOverlays();
+api.displayOverlays();
 assert.equal(tileRequests.length, 1, 'initially visible heatmap loads');
 function styleOf(request) {
   const token = request.tileSource.match(/style\/(h[^/]+)\//)[1];

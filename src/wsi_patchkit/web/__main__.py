@@ -335,7 +335,7 @@ def main() -> None:
         default=[],
         type=Path,
         metavar="MANIFEST.json",
-        help="register an indexed, heatmap or detection manifest; repeatable",
+        help="register and watch an indexed, heatmap or detection manifest; repeatable",
     )
     parser.add_argument(
         "--overlay-root",
@@ -344,9 +344,16 @@ def main() -> None:
         type=Path,
         metavar="PATH",
         help=(
-            "recursively discover prediction.json manifests for registered slides; "
+            "discover and watch prediction.json manifests for registered slides; "
             "repeatable"
         ),
+    )
+    parser.add_argument(
+        "--overlay-scan-interval",
+        type=float,
+        default=5.0,
+        metavar="SECONDS",
+        help="overlay rescan interval (default: 5; 0 disables rescans)",
     )
     parser.add_argument(
         "--crop-output-dir",
@@ -414,7 +421,6 @@ def main() -> None:
 
     from .app import create_app
     from .auth import AdminAuth
-    from .overlays import load_overlay_manifest
 
     try:
         auth = None if args.no_auth else AdminAuth.from_env()
@@ -441,63 +447,30 @@ def main() -> None:
         slides = scanner.refresh()
     except NotADirectoryError as error:
         parser.error(f"slide directory does not exist: {error}")
-    overlays: dict[str, dict[str, object]] = {}
     try:
-        for manifest in args.overlay:
-            overlay = load_overlay_manifest(manifest)
-            slide_overlays = overlays.setdefault(overlay.slide_id, {})
-            if overlay.overlay_id in slide_overlays:
-                parser.error(
-                    f"duplicate overlay {overlay.overlay_id!r} "
-                    f"for slide {overlay.slide_id!r}"
-                )
-            slide_overlays[overlay.overlay_id] = overlay
-        slide_id: dict[str, str | None] = {}
-        for id, path in slides.items():
-            stem = path.stem
-            if stem not in slide_id:
-                slide_id[stem] = id
-            elif slide_id[stem] != id:
-                # An ambiguous source stem must not silently select a slide.
-                slide_id[stem] = None
-        manifest_slide_id_aliases = {
-            stem: id for stem, id in slide_id.items() if id is not None
-        }
-        discovered_overlays = discover_overlays(
-            args.overlay_root,
-            slide_ids=slides,
-            slide_id_aliases=manifest_slide_id_aliases,
+        app = create_app(
+            slides,
+            auth=auth,
+            source_mpp=args.source_mpp,
+            overlay_paths=args.overlay,
+            overlay_roots=args.overlay_root,
+            overlay_scan_interval=args.overlay_scan_interval,
+            tile_size=args.tile_size,
+            reader_pool_size=args.reader_pool_size,
+            reader_cache_size=args.reader_cache_size,
+            kfb_index_cache_dir=args.kfb_index_cache_dir,
+            kfb_tile_cache_size=args.kfb_tile_cache_size,
+            crop_output_dir=args.crop_output_dir,
+            upload_dir=args.upload_dir,
+            max_output_pixels=8192 * 8192,
+            max_upload_bytes=args.max_upload_gb * 1024**3,
+            crop_workers=args.crop_workers,
+            crop_history_days=args.crop_history_days,
+            crop_history_limit=args.crop_history_limit,
+            slide_scanner=scanner if directories else None,
         )
-        for slide_id, slide_overlays in discovered_overlays.items():
-            registered_overlays = overlays.setdefault(slide_id, {})
-            for overlay_id, manifest in slide_overlays.items():
-                if overlay_id in registered_overlays:
-                    parser.error(
-                        f"duplicate overlay {overlay_id!r} for slide {slide_id!r}"
-                    )
-                registered_overlays[overlay_id] = manifest
-    except (FileNotFoundError, NotADirectoryError, ValueError) as error:
+    except (OSError, ValueError) as error:
         parser.error(str(error))
-
-    app = create_app(
-        slides,
-        auth=auth,
-        source_mpp=args.source_mpp,
-        overlays=overlays,
-        manifest_slide_id_aliases=manifest_slide_id_aliases,
-        tile_size=args.tile_size,
-        reader_pool_size=args.reader_pool_size,
-        reader_cache_size=args.reader_cache_size,
-        kfb_index_cache_dir=args.kfb_index_cache_dir,
-        kfb_tile_cache_size=args.kfb_tile_cache_size,
-        crop_output_dir=args.crop_output_dir,
-        upload_dir=args.upload_dir,
-        max_upload_bytes=args.max_upload_gb * 1024**3,
-        crop_workers=args.crop_workers,
-        crop_history_days=args.crop_history_days,
-        crop_history_limit=args.crop_history_limit,
-        slide_scanner=scanner if directories else None,
-    )
     if args.debug_stack_interval:
         faulthandler.enable(file=sys.stderr)
         faulthandler.dump_traceback_later(

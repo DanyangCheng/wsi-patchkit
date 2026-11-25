@@ -15,6 +15,11 @@ from numpy.typing import NDArray
 from ..types import LevelInfo, PixelFormat, SlideMetadata, as_mpp
 
 
+def file_signature(path: str | Path) -> tuple[int, ...]:
+    stat = Path(path).stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def _tag_number(tag: Any) -> float:
     value = tag.value
     if isinstance(value, tuple):
@@ -204,13 +209,16 @@ class _TiffLevelReader:
 class TiffReader:
     """Worker-local, LRU-cached TIFF/BigTIFF pyramid reader."""
 
-    def __init__(self, cache_size: int = 4) -> None:
+    def __init__(self, cache_size: int = 4, *, track_changes: bool = False) -> None:
         if cache_size < 1:
             raise ValueError("cache_size must be at least one")
         self.cache_size = int(cache_size)
-        self._readers: OrderedDict[tuple[str, int], _TiffLevelReader] = OrderedDict()
+        self.track_changes = track_changes
+        self._readers: OrderedDict[
+            tuple[str, tuple[int, ...], int], _TiffLevelReader
+        ] = OrderedDict()
         self._metadata: OrderedDict[
-            tuple[str, tuple[float, float] | None], SlideMetadata
+            tuple[str, tuple[int, ...], tuple[float, float] | None], SlideMetadata
         ] = OrderedDict()
 
     @staticmethod
@@ -228,7 +236,7 @@ class TiffReader:
     ) -> SlideMetadata:
         resolved = self._path(path)
         override = None if source_mpp is None else as_mpp(source_mpp, name="source_mpp")
-        key = resolved, override
+        key = resolved, self._signature(resolved), override
         cached = self._metadata.get(key)
         if cached is not None:
             self._metadata.move_to_end(key)
@@ -276,8 +284,11 @@ class TiffReader:
             self._metadata.popitem(last=False)
         return metadata
 
+    def _signature(self, path: str) -> tuple[int, ...]:
+        return file_signature(path) if self.track_changes else ()
+
     def _reader(self, path: str, level: int) -> _TiffLevelReader:
-        key = path, int(level)
+        key = path, self._signature(path), int(level)
         reader = self._readers.get(key)
         if reader is None:
             reader = _TiffLevelReader(path, level)
@@ -319,10 +330,11 @@ class TiffReader:
         self.close()
 
     def __getstate__(self) -> dict[str, int]:
-        return {"cache_size": self.cache_size}
+        return {"cache_size": self.cache_size, "track_changes": self.track_changes}
 
     def __setstate__(self, state: dict[str, int]) -> None:
         self.cache_size = state["cache_size"]
+        self.track_changes = bool(state.get("track_changes", False))
         self._readers = OrderedDict()
         self._metadata = OrderedDict()
 

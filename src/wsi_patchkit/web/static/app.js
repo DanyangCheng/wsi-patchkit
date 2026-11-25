@@ -307,14 +307,14 @@
 
   function loadOverlay(record, opacity, style) {
     const existing = overlayItems.get(record.id);
-    if (existing?.style === style) {
+    if (existing && existing.revision === record.revision && existing.style === style) {
       setOverlayOpacity(record.id, opacity);
       return;
     }
     const slideId = currentSlide?.id;
     if (!slideId) return;
     if (existing?.item) viewer.world.removeItem(existing.item);
-    const entry = { style, opacity, item: null };
+    const entry = { revision: record.revision, style, opacity, item: null };
     overlayItems.set(record.id, entry);
     viewer.addTiledImage({
       tileSource: overlayTileSource(slideId, record.id, record.revision, style),
@@ -331,22 +331,36 @@
       error: () => {
         if (currentSlide?.id === slideId && overlayItems.get(record.id) === entry) {
           overlayItems.delete(record.id);
-          const checkbox = overlayList.querySelector(
-            `input[data-overlay-id="${CSS.escape(record.id)}"]`,
-          );
-          if (checkbox) checkbox.checked = false;
         }
       },
     });
   }
 
   function populateOverlayControls() {
-    overlayItems = new Map();
+    const previous = overlayControls;
     overlayControls = new Map();
     const overlays = currentSlide?.overlays || [];
+    const records = new Map(overlays.map(record => [record.id, record]));
+    for (const [id, controls] of previous) {
+      const record = records.get(id);
+      if (record && JSON.stringify(record) === JSON.stringify(controls.record)) continue;
+      const tile = overlayItems.get(id)?.item;
+      if (tile) viewer.world.removeItem(tile);
+      overlayItems.delete(id);
+      const detection = detectionItems.get(id);
+      detection?.controller?.abort();
+      detection?.canvas.remove();
+      detectionItems.delete(id);
+    }
     overlayTool.disabled = overlays.length === 0;
     if (!overlays.length) overlayPanel.hidden = true;
     const rows = overlays.map((record) => {
+      const old = previous.get(record.id);
+      if (old && JSON.stringify(record) === JSON.stringify(old.record)) {
+        overlayControls.set(record.id, old);
+        return old.row;
+      }
+      const settings = old?.record.encoding === record.encoding ? old : null;
       const row = document.createElement("div");
       row.className = "overlay-row";
       const header = document.createElement("div");
@@ -354,7 +368,7 @@
       const label = document.createElement("label");
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
-      checkbox.checked = Boolean(record.initially_visible);
+      checkbox.checked = settings?.checkbox.checked ?? Boolean(record.initially_visible);
       checkbox.dataset.overlayId = record.id;
       label.append(checkbox, document.createTextNode(record.display_name || record.id));
       header.append(label);
@@ -367,21 +381,34 @@
       opacity.min = "0";
       opacity.max = "1";
       opacity.step = "0.01";
-      opacity.value = String(record.default_opacity ?? 0.7);
+      opacity.value = settings?.opacity.value ?? String(record.default_opacity ?? 0.7);
       opacityLabel.append(opacity);
 
       const legend = document.createElement("div");
       legend.className = "overlay-legend";
-      const classSettings = (record.classes || []).map((item) => ({
-        item,
-        color: item.rgba.slice(0, 3),
-        alpha: item.rgba[3] || 255,
-        visible: item.rgba[3] > 0,
-        checkbox: null,
-      }));
-      overlayControls.set(record.id, {record, checkbox, opacity, classSettings});
+      const oldClasses = new Map(settings?.classSettings.map(setting => [setting.item.id, setting]));
+      const classSettings = (record.classes || []).map((item) => {
+        const oldClass = oldClasses.get(item.id);
+        const customColor = oldClass?.color.some((value, i) => value !== oldClass.item.rgba[i]);
+        const customVisibility = oldClass && oldClass.visible !== (oldClass.item.rgba[3] > 0);
+        return {
+          item,
+          color: customColor ? oldClass.color : item.rgba.slice(0, 3),
+          alpha: item.rgba[3] || 255,
+          visible: customVisibility ? oldClass.visible : item.rgba[3] > 0,
+          checkbox: null,
+        };
+      });
       const heatmapDisplay = record.encoding === "heatmap"
         ? {...record.display, colormap: record.display.colormap.map(color => color.slice())} : null;
+      if (heatmapDisplay && settings?.heatmapDisplay) {
+        const {vmin, vmax} = settings.heatmapDisplay;
+        const defaults = settings.record.display;
+        if ((vmin !== defaults.vmin || vmax !== defaults.vmax) &&
+            (heatmapDisplay.normalization !== "log" || vmin > 0)) {
+          Object.assign(heatmapDisplay, {vmin, vmax});
+        }
+      }
       const styleValue = () => heatmapDisplay ? heatmapStyleToken(heatmapDisplay) : classSettings.map(({ color, alpha, visible }) =>
         [...color, visible ? alpha : 0]
           .map((channel) => channel.toString(16).padStart(2, "0"))
@@ -395,6 +422,8 @@
         }
         if (checkbox.checked) loadOverlay(record, Number(opacity.value), styleValue());
       };
+      const controls = {record, row, checkbox, opacity, classSettings, heatmapDisplay, updateOverlay};
+      overlayControls.set(record.id, controls);
       const classActions = document.createElement("div");
       classActions.className = "overlay-class-actions";
       const selectAll = document.createElement("button");
@@ -536,7 +565,7 @@
         radius.min = "1";
         radius.max = "24";
         radius.step = "0.5";
-        radius.value = "4";
+        radius.value = settings?.radius.value ?? "4";
         radiusLabel.append(radius);
         const shapeLabel = document.createElement("label");
         shapeLabel.className = "overlay-opacity";
@@ -548,6 +577,8 @@
           option.textContent = name;
           shape.append(option);
         }
+        if (settings) shape.value = settings.shape.value;
+        Object.assign(controls, {radius, shape});
         shapeLabel.append(shape);
         const status = document.createElement("small");
         status.className = "detection-status";
@@ -573,17 +604,25 @@
     overlayList.replaceChildren(...rows);
   }
 
-  function loadInitiallyVisibleOverlays() {
-    for (const record of currentSlide?.overlays || []) {
-      if (record.encoding === "objects") continue;
-      if (record.initially_visible) {
-        const style = record.encoding === "heatmap" ? heatmapStyleToken(record.display) : (record.classes || []).map((item) =>
-          item.rgba.map((channel) => channel.toString(16).padStart(2, "0")).join(""),
-        ).join("");
-        loadOverlay(record, Number(record.default_opacity ?? 0.7), style);
-      }
+  function displayOverlays() {
+    for (const controls of overlayControls.values()) {
+      if (controls.record.encoding !== "objects") controls.updateOverlay();
     }
     updateDetections();
+  }
+
+  async function refreshOverlays() {
+    const slide = currentSlide;
+    if (!slide) return;
+    const id = encodeURIComponent(slide.id);
+    const response = await fetch(`/api/slides/${id}/overlays`, { cache: "no-store" });
+    if (!response.ok || currentSlide !== slide) return;
+    const overlays = await response.json();
+    if (currentSlide !== slide || JSON.stringify(overlays) === JSON.stringify(slide.overlays || [])) return;
+    slide.overlays = overlays;
+    populateOverlayControls();
+    if (currentItem()) displayOverlays();
+    notifyCropChange();
   }
 
   function niceScaleLength(targetMicrometres) {
@@ -939,6 +978,7 @@
     pendingLinkedSlide = null;
     const sequence = ++openSequence;
     clearDetections();
+    overlayControls = new Map();
     slideRequestController?.abort();
     const controller = new AbortController();
     slideRequestController = controller;
@@ -1287,7 +1327,10 @@
     const requested = pendingLinkedSlide;
     const record = await fetchSlideSelection(activeId || requested || "", Boolean(activeId));
     if (sequence !== openSequence) return;
-    if (activeId && record) return;
+    if (activeId && record) {
+      await refreshOverlays();
+      return;
+    }
     if (activeId) {
       ++openSequence;
       slideRequestController?.abort();
@@ -1295,6 +1338,8 @@
       clearDetections();
       viewer.close();
       currentSlide = null;
+      overlayItems.clear();
+      populateOverlayControls();
       selectedSlideId = null;
       currentSlideLabel.textContent = "选择切片";
       notifyCropChange();
@@ -1427,7 +1472,9 @@
       viewer.viewport.applyConstraints(true);
       hideStatus();
       updateViewportStatus();
-      loadInitiallyVisibleOverlays();
+      displayOverlays();
+      // Reconcile changes that arrived while the base image was opening.
+      refreshSlideSelection();
       if (cropActive) initializeCropRegion();
       applyLinkedRegion();
     });

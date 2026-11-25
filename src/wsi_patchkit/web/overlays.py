@@ -20,6 +20,7 @@ from numpy.typing import NDArray
 from PIL import Image
 
 from ..io import TiffReader
+from ..io.tiff import file_signature
 from ..tiles import EncodedImage, SlideReaderPool, choose_level_for_downsample
 from ..types import MPP, Size, SlideMetadata, as_mpp, as_size
 from .registry import manifest_slide_id, valid_public_id
@@ -216,6 +217,7 @@ class IndexedOverlay:
     display_name: str | None = None
     default_opacity: float = 0.7
     initially_visible: bool = False
+    _loaded_cache_token: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         valid_public_id(self.slide_id, name="slide ID")
@@ -242,7 +244,9 @@ class IndexedOverlay:
 
     @property
     def cache_token(self) -> str:
-        """Change the tile URL when a fragment is replaced in place."""
+        return self._loaded_cache_token or self._current_cache_token()
+
+    def _current_cache_token(self) -> str:
         fingerprint: list[object] = [
             self.slide_id,
             self.overlay_id,
@@ -252,10 +256,7 @@ class IndexedOverlay:
             fingerprint.extend((fragment.revision, fragment.geometry))
             for source in (fragment.source, fragment.coverage):
                 if source is not None:
-                    stat = Path(source.path).stat()
-                    fingerprint.extend(
-                        (str(source.path), stat.st_size, stat.st_mtime_ns)
-                    )
+                    fingerprint.extend((str(source.path), file_signature(source.path)))
         return hashlib.sha256(repr(fingerprint).encode("utf-8")).hexdigest()[:16]
 
     def public_metadata(self) -> dict[str, object]:
@@ -324,7 +325,22 @@ class OverlayRegistry:
                     raise ValueError("overlay registry keys must match manifest IDs")
                 current[overlay_id] = overlay
             sources[slide_id] = current
+        self._static_sources = sources
         self._sources = sources
+
+    def replace_discovered(
+        self,
+        overlays: Mapping[
+            str, Mapping[str, IndexedOverlay | HeatmapOverlay | DetectionOverlay]
+        ],
+    ) -> bool:
+        sources = {key: dict(value) for key, value in self._static_sources.items()}
+        for slide_id, layers in overlays.items():
+            sources.setdefault(slide_id, {}).update(layers)
+        if sources == self._sources:
+            return False
+        self._sources = sources
+        return True
 
     def for_slide(
         self, slide_id: str
@@ -488,7 +504,9 @@ class OverlayRenderer:
             raise ValueError("cache_size must be non-negative")
         if max_output_pixels < 1:
             raise ValueError("max_output_pixels must be positive")
-        self._readers = SlideReaderPool(TiffReader, size=reader_pool_size)
+        self._readers = SlideReaderPool(
+            lambda: TiffReader(track_changes=True), size=reader_pool_size
+        )
         self.cache_size = int(cache_size)
         self.max_output_pixels = int(max_output_pixels)
         self._cache: OrderedDict[tuple[object, ...], EncodedImage] = OrderedDict()
@@ -622,6 +640,9 @@ class OverlayRenderer:
         for item in overlay.classes:
             known[item.id] = True
 
+        expected = overlay._loaded_cache_token
+        if expected is not None and expected != overlay._current_cache_token():
+            raise ValueError("overlay assets changed during this revision")
         with self._readers.acquire() as reader:
             for fragment in overlay.fragments:
                 x0, y0, x1, y1 = fragment.geometry.bounds_um
@@ -689,6 +710,8 @@ class OverlayRenderer:
                 )
                 result[np.ix_(output_y, output_x)] = np.where(covered, sampled, 0)
                 valid[np.ix_(output_y, output_x)] = covered
+        if expected is not None and expected != overlay._current_cache_token():
+            raise ValueError("overlay assets changed during this revision")
         return result, valid
 
     @staticmethod

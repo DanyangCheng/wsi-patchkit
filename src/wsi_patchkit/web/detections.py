@@ -11,6 +11,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Mapping
 from pathlib import Path
+from weakref import finalize
 
 import numpy as np
 
@@ -71,6 +72,8 @@ class DetectionOverlay:
         self._db = sqlite3.connect(
             str(Path(self._directory.name) / "points.sqlite"), check_same_thread=False
         )
+        # Retired overlays can still be held by in-flight requests.
+        self._cleanup = finalize(self, self._close_index, self._db, self._directory)
         self._lock = threading.Lock()
         self._validated: set[tuple] = set()
         try:
@@ -425,12 +428,17 @@ class DetectionOverlay:
             "next_cursor": rows[-1][0] if more else None,
         }
 
+    @staticmethod
+    def _close_index(
+        db: sqlite3.Connection, directory: tempfile.TemporaryDirectory
+    ) -> None:
+        try:
+            db.close()
+        finally:
+            directory.cleanup()
+
     def close(self) -> None:
-        if getattr(self, "_closed", False):
-            return
-        self._closed = True
-        self._db.close()
-        self._directory.cleanup()
+        self._cleanup()
 
 
 def load_detection_overlay_manifest(

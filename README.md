@@ -461,7 +461,16 @@ were discovered from filenames, a manifest may use the unique filename stem
 (for example `case-001` for `case-001.svs`). Results for unserved slides are
 ignored, while duplicate `(slide_id, overlay_id)` pairs are rejected.
 
-Or register it programmatically:
+The viewer rescans `--overlay` and `--overlay-root` every 5 seconds by default.
+It picks up new manifests, changes to manifests or their TIFF/JSONL assets, and
+manifest deletions. Open viewers update the affected layers in place and keep
+the current zoom, position, layer visibility, and opacity. Use
+`--overlay-scan-interval SECONDS` to tune the interval, or pass `0` to load
+only at startup. To publish multiple files together, write assets under new
+filenames, then atomically replace the manifest that references them.
+
+In Python, use `create_app(..., overlay_paths=[...], overlay_roots=[...])`
+to enable the same behavior, or register fixed layers with `overlays`:
 
 ```python
 from wsi_patchkit.web import create_app

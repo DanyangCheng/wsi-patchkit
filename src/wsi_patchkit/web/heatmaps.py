@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..io.tiff import file_signature
 from .overlays import (
     BinaryRasterSource,
     IndexedOverlay,
@@ -141,6 +142,7 @@ class HeatmapOverlay:
     display_name: str | None = None
     default_opacity: float = 0.7
     initially_visible: bool = False
+    _loaded_cache_token: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         for name in ("quantity", "unit"):
@@ -161,15 +163,15 @@ class HeatmapOverlay:
 
     @property
     def cache_token(self) -> str:
+        return self._loaded_cache_token or self._current_cache_token()
+
+    def _current_cache_token(self) -> str:
         fingerprint = [self.slide_id, self.overlay_id, self.style]
         for fragment in self.fragments:
             fingerprint.extend((fragment.geometry, fragment.revision))
             for source in (fragment.source, fragment.coverage):
                 if source is not None:
-                    stat = Path(source.path).stat()
-                    fingerprint.extend(
-                        (str(source.path), stat.st_size, stat.st_mtime_ns)
-                    )
+                    fingerprint.extend((str(source.path), file_signature(source.path)))
         return hashlib.sha256(repr(fingerprint).encode()).hexdigest()[:16]
 
     def public_metadata(self) -> dict[str, object]:

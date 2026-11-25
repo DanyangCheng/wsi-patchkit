@@ -39,10 +39,17 @@ const item = {
   imageToViewerElementCoordinates(p) { return {x: p.x * zoom, y: p.y * zoom}; },
   viewportToImageRectangle() { return {x: 0, y: 0, width: 100, height: 100}; },
 };
+const tiles = [];
+const removedTiles = [];
 const viewer = {
+  addTiledImage({tileSource, success}) {
+    const tile = {tileSource, setOpacity(value) { this.opacity = value; }};
+    tiles.push(tile);
+    success({item: tile});
+  },
   container: {clientWidth: 100, clientHeight: 100}, canvas: new Element(),
   viewport: {getZoom() { return zoom; }, getBounds() { return {}; }},
-  world: {getItemCount() { return 1; }, getItemAt() { return item; }},
+  world: {getItemCount() { return 1; }, getItemAt() { return item; }, removeItem(tile) { removedTiles.push(tile); }},
 };
 const slide = {
   id: 'case', width: 100, height: 100, mpp: [0.25, 0.5],
@@ -65,7 +72,7 @@ source = source.replace('window.addEventListener("DOMContentLoaded", initialize)
   globalThis.testAPI = {
     setup(v,s) { viewer=v; currentSlide=s; populateOverlayControls(); },
     controls: () => overlayControls, maskSelection: cropMaskSelection,
-    entries: detectionItems, drawDetections, updateDetections, fetchDetections, clearDetections
+    entries: detectionItems, drawDetections, updateDetections, fetchDetections, clearDetections, refreshOverlays
   };
 `);
 vm.runInContext(source, sandbox);
@@ -133,7 +140,7 @@ const api = sandbox.testAPI;
   api.clearDetections();
   assert.ok(entry.canvas.removed);
   assert.equal(api.entries.size, 0);
-  const prediction = {id: 'prediction', encoding: 'indexed', initially_visible: true, default_opacity: 0.7,
+  const prediction = {id: 'prediction', revision: 'r1', encoding: 'indexed', initially_visible: true, default_opacity: 0.7,
     classes: [{id: 0, name: 'Normal', rgba: [0, 0, 0, 0]}, {id: 300, name: 'Tumor', rgba: [255, 0, 0, 255]}, {id: 7, name: 'Other', rgba: [0, 255, 0, 255]}]};
   api.setup(viewer, {...slide, overlays: [...slide.overlays, prediction, {...prediction, id: 'hidden', initially_visible: false}]});
   const masks = elements.get('#crop-masks') || document.querySelector('#crop-masks');
@@ -153,6 +160,18 @@ const api = sandbox.testAPI;
   assert.deepEqual(plain(api.maskSelection()), {overlay_ids: [], overlay_class_ids: {}}, 'zero-opacity layers are excluded');
   masks.checked = false;
   assert.deepEqual(plain(api.maskSelection()), {overlay_ids: []}, 'mask saving remains optional');
+  fetchImpl = async (url) => {
+    assert.equal(url, '/api/slides/case/overlays');
+    return {ok: true, json: async () => [{...prediction, revision: 'r2'}]};
+  };
+  await api.refreshOverlays();
+  assert.equal(api.controls().size, 1, 'removed layers are dropped');
+  assert.match(tiles.at(-1).tileSource, /revision\/r2\//);
+  assert.equal(tiles.at(-1).opacity, 0, 'user opacity survives reload');
+  assert.equal(api.controls().get('prediction').classSettings[0].visible, true);
+  fetchImpl = async () => ({ok: true, json: async () => []});
+  await api.refreshOverlays();
+  assert.equal(removedTiles.at(-1), tiles.at(-1), 'deleted raster is removed from viewer');
   api.setup(viewer, {...slide, overlays: []});
   masks.checked = true;
   assert.deepEqual(plain(api.maskSelection()), {overlay_ids: [], overlay_class_ids: {}}, 'switching slides clears previous controls');

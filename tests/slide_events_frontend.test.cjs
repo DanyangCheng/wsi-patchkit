@@ -93,6 +93,9 @@ const response = (records) => ({ ok: true, json: async () => records });
       assert.ok(value === filename || value === target.id);
       return response(target);
     }
+    if (request.pathname === `/api/slides/${encodeURIComponent(target.id)}/overlays`) {
+      return response([]);
+    }
     assert.equal(request.pathname, "/api/slide-catalog");
     const folder = request.searchParams.get("folder");
     if (folder === "") return response({ folders: ["18.2"], records: [], has_more: false });
@@ -119,7 +122,9 @@ const response = (records) => ({ ok: true, json: async () => records });
   const notify = connections[0].listeners["slides-changed"];
   notify();
   await flush();
-  assert.equal(requests.length, 2, "SSE with a closed picker only validates the selected slide");
+  assert.deepEqual(requests.slice(1).map((request) => request.pathname), [
+    "/api/slide-selection", `/api/slides/${encodeURIComponent(target.id)}/overlays`,
+  ], "SSE with a closed picker refreshes the selection and its overlays");
   assert.equal(requests[1].searchParams.get("id_only"), "true");
   assert.equal(opened.length, 1);
 
@@ -128,7 +133,7 @@ const response = (records) => ({ ok: true, json: async () => records });
   api.refreshSlideCatalog();
   await flush();
   assert.equal(requests.at(-1).searchParams.get("folder"), "");
-  assert.equal(requests.length, 3, "opening the picker does not fetch collapsed folders");
+  assert.equal(requests.length, 4, "opening the picker does not fetch collapsed folders");
   const list = elements.get("#slide-list");
   const picker = { matches: (selector) => selector === ".slide-picker" };
   function toggleFolder() {

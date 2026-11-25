@@ -466,3 +466,91 @@ def test_discovery_and_registration_resolve_source_stems(
     )
     assert registry.get(public_id, "prediction").slide_id == public_id
     assert json.loads(manifest.read_text(encoding="utf-8"))["slide_id"] == stem
+
+
+@pytest.mark.anyio
+async def test_viewer_hot_reloads_raster_layers_and_same_path_tiles(tmp_path: Path):
+    import asyncio
+
+    from anyio import fail_after
+
+    slide = tmp_path / "case-001.tif"
+    _write_slide(slide)
+    root = tmp_path / "overlays"
+    root.mkdir()
+    app = create_app(
+        {"case-001.tif": slide},
+        overlay_roots=[root],
+        overlay_scan_interval=0.02,
+        reader_pool_size=1,
+        reader=TiffReader(),
+        upload_dir=tmp_path / "uploads",
+        crop_output_dir=tmp_path / "crops",
+    )
+    listing = "/api/slides/case-001.tif/overlays"
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client,
+    ):
+        async def wait_for_layers(matches):
+            with fail_after(5):
+                while True:
+                    response = await client.get(listing)
+                    assert response.status_code == 200
+                    layers = response.json()
+                    if matches(layers):
+                        return layers
+                    await asyncio.sleep(0.02)
+
+        def tile_url(revision):
+            return (
+                f"/iiif/3/case-001.tif/overlays/mask/revision/{revision}"
+                "/style/ff0000ff00ff00ff/full/max/0/default.png"
+            )
+
+        assert (await client.get(listing)).json() == []
+        prediction = root / "mask.tif"
+        _write_gray(prediction, np.zeros((8, 8), dtype=np.uint8))
+        payload = {
+            "schema": "wsi-patchkit-overlay/v1",
+            "slide_id": "case-001",
+            "overlay_id": "mask",
+            "encoding": "indexed",
+            "classes": [
+                {"id": 0, "name": "Red", "rgba": [255, 0, 0, 255]},
+                {"id": 1, "name": "Green", "rgba": [0, 255, 0, 255]},
+            ],
+            "fragments": [{
+                "prediction": prediction.name,
+                "full_coverage": True,
+                "origin_um": [0, 0],
+                "mpp": [0.25, 0.25],
+                "dimensions": [8, 8],
+                "revision": "run-1",
+            }],
+        }
+        manifest = root / "prediction.json"
+        manifest.write_text(json.dumps(payload), encoding="utf-8")
+        [layer] = await wait_for_layers(bool)
+        first_url = tile_url(layer["revision"])
+        first = await client.get(first_url)
+        assert first.status_code == 200
+        assert Image.open(BytesIO(first.content)).getpixel((0, 0)) == (255, 0, 0, 255)
+
+        replacement = root / "replacement.tif"
+        _write_gray(replacement, np.ones((8, 8), dtype=np.uint8))
+        replacement.replace(prediction)
+        [updated] = await wait_for_layers(
+            lambda layers: layers and layers[0]["revision"] != layer["revision"]
+        )
+        second = await client.get(tile_url(updated["revision"]))
+        assert second.status_code == 200
+        assert Image.open(BytesIO(second.content)).getpixel((0, 0)) == (0, 255, 0, 255)
+        assert (await client.get(first_url)).status_code == 404
+
+        manifest.unlink()
+        await wait_for_layers(lambda layers: not layers)
+        assert (await client.get(tile_url(updated["revision"]))).status_code == 404

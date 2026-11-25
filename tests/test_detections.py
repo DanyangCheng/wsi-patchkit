@@ -364,3 +364,42 @@ def test_detection_source_stem_alias(tmp_path: Path, stem: str) -> None:
         assert overlay.slide_id == "case.svs"
     finally:
         overlay.close()
+
+
+def test_detection_hot_reload_keeps_previous_revision_until_replacement_is_valid(
+    tmp_path, caplog,
+):
+    from wsi_patchkit.web.overlay_reload import OverlayDirectoryScanner
+    from wsi_patchkit.web.registry import SlideSource
+
+    slide = tmp_path / "case.png"
+    Image.new("RGB", (32, 32)).save(slide)
+    path = manifest(tmp_path)
+    scanner = OverlayDirectoryScanner([path], [])
+
+    def scan(**kwargs):
+        return scanner.scan(
+            {"case": SlideSource(slide)}, aliases={}, reserved=set(), **kwargs
+        )
+
+    previous = scan(initial=True)["case"]["nuclei"]
+    objects = tmp_path / "objects.jsonl"
+    valid = objects.read_text(encoding="utf-8")
+    objects.write_text("{", encoding="utf-8")
+    assert scan()["case"]["nuclei"] is previous
+    assert "Unable to reload overlay" in caplog.text
+
+    records = valid.splitlines()
+    record = json.loads(records[0])
+    record["center_um"] = [1, 2]
+    records[0] = json.dumps(record)
+    objects.write_text("\n".join(records), encoding="utf-8")
+    updated = scan()["case"]["nuclei"]
+    assert updated.cache_token != previous.cache_token
+    assert updated.query((0, 0, 2, 3))["points"] == [[0, 1, 2]]
+    assert previous.query((0, 0, 2, 3))["points"] == [[0, 1.25, 2.25]]
+
+    path.unlink()
+    assert scan() == {}
+    previous.close()
+    updated.close()

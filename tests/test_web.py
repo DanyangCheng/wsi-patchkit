@@ -539,7 +539,8 @@ async def test_viewer_serves_metadata_tiles_and_frontend(tmp_path: Path) -> None
     assert "pollCropJob" in script.text
     assert "wsi-patchkit.crop-size" in script.text
     assert "crop-level" in script.text
-    assert "loadInitiallyVisibleOverlays" in script.text
+    assert "displayOverlays" in script.text
+    assert "refreshOverlays" in script.text
     assert "overlayTileSource" in script.text
     assert "makePanelMovable" in script.text
 
