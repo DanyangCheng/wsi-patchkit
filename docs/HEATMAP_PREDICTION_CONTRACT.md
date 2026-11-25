@@ -168,11 +168,11 @@ Patchkit 根据输出尺度选择合适的已有金字塔层，并在该层最�
 ## 7. 注册与最小导出示例
 
 ```bash
-uv run wsi-patchkit-viewer --slide case-001=/data/case-001.svs \
+uv run wsi-viewer --slide case-001=/data/case-001.svs \
   --overlay /data/case-001/tumor-probability/run-001/prediction.json
 
 # 自动发现根目录下的 prediction.json，按 manifest 的 slide_id/overlay_id 注册：
-uv run wsi-patchkit-viewer --slide-dir /data/slides --overlay-root /data/results
+uv run wsi-viewer --slide-dir /data/slides --overlay-root /data/results
 ```
 
 上游可用以下代码写入数值及覆盖文件（使用项目虚拟环境执行）：

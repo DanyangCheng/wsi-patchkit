@@ -35,5 +35,5 @@ VOLUME ["/data/crops", "/data/uploads", "/data/cache", "/data/auth"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
 
-ENTRYPOINT ["wsi-patchkit-viewer"]
+ENTRYPOINT ["wsi-viewer"]
 CMD ["--host", "0.0.0.0", "--port", "8000", "--slide-dir", "/data/slides", "--overlay-root", "/data/overlays", "--crop-output-dir", "/data/crops", "--upload-dir", "/data/uploads", "--kfb-index-cache-dir", "/data/cache/kfb-index"]

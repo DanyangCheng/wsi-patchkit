@@ -45,8 +45,7 @@ web = [
 
 [project.scripts]
 patchkit-password-hash = "wsi_patchkit.web.auth:password_hash_main"
-patchkit-web = "wsi_patchkit.web.__main__:main"
-wsi-patchkit-viewer = "wsi_patchkit.web.__main__:main"
+wsi-viewer = "wsi_patchkit.web.__main__:main"
 wsi-convert = "wsi_patchkit.convert:main"
 kfb-to-tiff = "wsi_patchkit.convert:main"
 

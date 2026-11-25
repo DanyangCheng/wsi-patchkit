@@ -9,7 +9,7 @@
 ```bash
 export PATCHKIT_ADMIN_PASSWORD_HASH_FILE="$PWD/.secrets/admin-password.hash"
 export PATCHKIT_COOKIE_SECURE=false
-uv run --no-sync wsi-patchkit-viewer --host 0.0.0.0 --port 8000 --slide-dir ./data/slides
+uv run --no-sync wsi-viewer --host 0.0.0.0 --port 8000 --slide-dir ./data/slides
 ```
 
 浏览器访问 `http://192.168.0.133:8000`。启用 HTTPS 时使用下面的证书或代理配置，
@@ -91,7 +91,7 @@ bash deploy/generate-local-tls.sh 192.168.0.133
 ```bash
 export PATCHKIT_ADMIN_PASSWORD_HASH_FILE="$PWD/.secrets/admin-password.hash"
 export PATCHKIT_COOKIE_SECURE=true
-uv run --no-sync wsi-patchkit-viewer \
+uv run --no-sync wsi-viewer \
   --host 0.0.0.0 --port 8000 \
   --slide-dir ./data/slides \
   --ssl-certfile .secrets/tls/server.crt \
@@ -130,7 +130,7 @@ curl --cacert .secrets/tls/root-ca.crt https://192.168.0.133:8000/healthz
 ```bash
 export PATCHKIT_ADMIN_PASSWORD_HASH_FILE="$PWD/.secrets/admin-password.hash"
 export PATCHKIT_COOKIE_SECURE=false
-uv run wsi-patchkit-viewer --slide-dir ./data/slides
+uv run wsi-viewer --slide-dir ./data/slides
 ```
 
 访问 `http://127.0.0.1:8000`。基础 `docker compose up --build -d` 默认只绑定
@@ -140,7 +140,7 @@ HTTPS Compose 会强制恢复 Secure Cookie。
 完全关闭认证只限本机开发，可显式运行：
 
 ```bash
-uv run wsi-patchkit-viewer --no-auth --slide-dir ./data/slides
+uv run wsi-viewer --no-auth --slide-dir ./data/slides
 ```
 
 ## 会话与接口行为

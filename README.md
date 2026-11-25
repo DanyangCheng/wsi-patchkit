@@ -174,7 +174,7 @@ OpenSDPC installation.
 sdpc_libs="$(./.venv/bin/python -c 'from importlib.util import find_spec; from pathlib import Path; print(Path(find_spec("opensdpc").origin).parent / "LINUX")')"
 export LD_LIBRARY_PATH="$sdpc_libs:$sdpc_libs/ffmpeg:$sdpc_libs/jpeg${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ./.venv/bin/python -c 'import opensdpc'
-./.venv/bin/wsi-patchkit-viewer --slide "sample=/path/to/sample.sdpc"
+./.venv/bin/wsi-viewer --slide "sample=/path/to/sample.sdpc"
 ```
 
 ## Whole-slide format conversion
@@ -215,7 +215,7 @@ without authentication, explicitly add `--no-auth` to the commands below.
 Start the viewer by explicitly registering one or more public slide IDs:
 
 ```bash
-uv run wsi-patchkit-viewer \
+uv run wsi-viewer \
   --slide case-001=/data/slides/case-001.svs \
   --slide case-002=/data/slides/case-002.tif \
   --crop-output-dir /data/crops \
@@ -227,7 +227,7 @@ directory instead. The viewer's searchable slide menu scrolls when the list is
 long:
 
 ```bash
-uv run wsi-patchkit-viewer --slide-dir /data/slides
+uv run wsi-viewer --slide-dir /data/slides
 ```
 
 `--slide-dir` is repeatable and can be combined with `--slide`. Recognized file
@@ -441,17 +441,17 @@ filled or hollow circles. Boxes and instance contours are not drawn.
 Register a manifest from the CLI:
 
 ```bash
-uv run wsi-patchkit-viewer \
+uv run wsi-viewer \
   --slide case-001=/data/case-001.svs \
   --overlay /data/case-001/prediction.json
 ```
 
-For a shared downstream output directory, `patchkit-web` can discover only
+For a shared downstream output directory, `wsi-viewer` discovers only
 the manifests whose `slide_id` is among the served slides. This supports the
 Segment layout `/home/cdy/Projects/Segment/output/{slide_id}/`:
 
 ```bash
-uv run patchkit-web /data/slides \
+uv run wsi-viewer --slide-dir /data/slides \
   --overlay-root /home/cdy/Projects/Segment/output
 ```
 
@@ -460,7 +460,6 @@ and `overlay_id`; directory names are not treated as metadata. When slide IDs
 were discovered from filenames, a manifest may use the unique filename stem
 (for example `case-001` for `case-001.svs`). Results for unserved slides are
 ignored, while duplicate `(slide_id, overlay_id)` pairs are rejected.
-`wsi-patchkit-viewer --slide-dir /data/slides` remains supported.
 
 Or register it programmatically:
 
@@ -562,7 +561,7 @@ The default cache directory is `./.cache/kfb-index`; put it on a local SSD even
 when slides reside on a slower drive:
 
 ```powershell
-uv run wsi-patchkit-viewer --slide-dir "D:\slides" --kfb-index-cache-dir "C:\wsi-cache" --reader-cache-size 1
+uv run wsi-viewer --slide-dir "D:\slides" --kfb-index-cache-dir "C:\wsi-cache" --reader-cache-size 1
 ```
 
 Subsequent opens reuse the database and query only contributing tile records.
