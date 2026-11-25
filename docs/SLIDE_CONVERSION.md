@@ -1,42 +1,42 @@
-# KFB 转 TIFF
+# 全切片格式转换
 
-转换器复用项目的 `KfbSlideReader` 和持久化 SQLite 索引，输出分块 BigTIFF。
-默认保留 KFB 原有的所有金字塔层、各层尺寸、MPP 和扫描属性。
-标签图、宏观图等关联图像不导出，也不会自动生成 KFB 中不存在的金字塔层。
+`wsi-patchkit-convert` 支持 KFB 和 SDPC 输入，输出分块 BigTIFF。
+默认保留源切片的原生金字塔层、各层尺寸、MPP 和读取器提供的扫描属性。
+输出范围为切片金字塔，标签图和宏观图等关联图像不包含在内。
 
 ## 单文件转换
 
 在项目根目录运行：
 
 ```powershell
-uv run --extra tiff-codecs kfb-to-tiff D:/slides/sample.kfb D:/tiff/sample.tiff --workers 4
+uv run wsi-patchkit-convert D:/slides/sample.kfb D:/tiff/sample.tiff --workers 4
+uv run wsi-patchkit-convert /data/slides/sample.sdpc /data/tiff/sample.tif --compression deflate
 ```
 
 也可以直接以 Python 模块运行：
 
 ```powershell
-uv run --extra tiff-codecs python -m wsi_patchkit.kfb_to_tiff D:/slides/sample.kfb D:/tiff/sample.tiff --workers 4
+./.venv/bin/python -m wsi_patchkit.convert /data/slides/sample.kfb /data/tiff/sample.tiff
 ```
 
-`tiff-codecs` 安装 JPEG TIFF 读写所需的 `imagecodecs`。
-无损 Deflate 和无压缩输出无需安装该额外依赖：
-
-```powershell
-uv run kfb-to-tiff D:/slides/sample.kfb D:/tiff/sample.tiff --compression deflate --workers 4
-```
+单文件模式接受 `.tif` 和 `.tiff` 作为输出扩展名。
+在 Linux 上使用 SDPC 时，如 OpenSDPC 需要原生库搜索路径，请参照
+[SDPC 读取器配置](../README.md#sdpc-reader-on-linux) 设置。
+`kfb-to-tiff` 是 `wsi-convert` 的命令别名，使用相同的格式识别和输出规则。
 
 ## 性能策略
 
-- 默认 `--compression jpeg`：对块尺寸、JPEG 颜色格式和色度采样兼容的块，
+- 默认 `--compression jpeg`：对块尺寸、JPEG 颜色格式和色度采样兼容的 KFB 块，
   直接复制原始 JPEG 字节，省去解码、拼接和重新编码，且这些块没有新增有损压缩。
 - 边缘块、缺失块、采样不一致的块或重设分块尺寸后的块，通过项目的读取器转换；
-  透明背景合成白色。无法直接复制的块会按 `--quality` 重新 JPEG 压缩，默认质量 90。
-- 分块读取和必要的编码使用线程池。每个线程有独立的 KFB 句柄和索引连接，
+  透明背景合成白色。SDPC 由 OpenSDPC 解码。JPEG 模式下，解码后的块按
+  `--quality` 压缩，默认质量 90。
+- 分块读取和必要的编码使用线程池。每个线程有独立的切片句柄，KFB 也有独立的索引连接，
   TIFF 按行优先顺序由一个线程写入，避免共享读取句柄或并发写 TIFF。
 - 不把整张切片解码进内存；默认最多排队 `2 × workers` 个块。
   `--buffer-tiles` 可以进一步限制队列。TIFF 块偏移表仍随块数量增长。
-- 原生分块尺寸能用于 TIFF 时默认沿用，否则使用 512。
-  `--tile-size` 必须是 16 的正整数倍；改变块尺寸会取消原始 JPEG 直接复制。
+- KFB 原生分块尺寸能用于 TIFF 时默认沿用，否则使用 512。SDPC 默认使用 512。
+  `--tile-size` 必须是 16 的正整数倍；改变 KFB 块尺寸会取消原始 JPEG 直接复制。
 - 索引缓存默认保存在输出文件旁的 `.kfb-index` 文件夹，后续运行可以复用。
   可用 `--index-cache-dir D:/cache/kfb-index` 指定共享缓存目录。
 
@@ -68,11 +68,12 @@ KFB 文件约 18.9 MiB。以下时间包含 TIFF 写入；第一次复制还包�
 ## 批量并行转换
 
 ```powershell
-uv run --extra tiff-codecs kfb-to-tiff D:/slides D:/tiff --recursive --jobs 2 --workers 4
+uv run wsi-patchkit-convert D:/slides D:/tiff --recursive --jobs 2 --workers 4
 ```
 
-输入目录只选择 `.kfb` 文件，扩展名大小写不敏感。`--recursive` 包含子目录，
-输出保留相对目录结构，例如 `D:/slides/group/a.kfb` 写入 `D:/tiff/group/a.tiff`。
+输入目录选择 `.kfb` 和 `.sdpc` 文件，扩展名大小写不敏感。`--recursive` 包含子目录，
+输出保留相对目录结构，例如 `D:/slides/group/a.sdpc` 写入 `D:/tiff/group/a.tiff`。
+同一相对目录下的 `a.sdpc` 和 `a.kfb` 会生成同名目标，批量命令会在写入前报错。
 
 `--jobs` 控制同时转换的文件数，默认 1；`--workers` 是每个文件的块处理线程数。
 上例最多使用 8 个块处理线程，另有文件调度线程。避免同时把两者设得过大。
@@ -82,10 +83,10 @@ uv run --extra tiff-codecs kfb-to-tiff D:/slides D:/tiff --recursive --jobs 2 --
 
 | 参数 | 用途 |
 | --- | --- |
-| `--compression jpeg` | 默认快速路径，兼容的原始块直接复制 |
-| `--verify-jpeg` | 复制前完整解码检查 JPEG，降低损坏压缩数据被原样复制的风险；增加开销 |
-| `--reencode --quality 95` | 所有 JPEG 块统一重新编码，质量参数作用于全部块；新增有损压缩 |
-| `--compression deflate` | 快速级别 1 的无损压缩，保留 KFB 读取器返回的 RGB 像素 |
+| `--compression jpeg` | 默认选项，兼容的 KFB JPEG 块直接复制，其余块编码为 JPEG |
+| `--verify-jpeg` | 复制前完整解码检查 KFB JPEG，降低损坏压缩数据被原样复制的风险 |
+| `--reencode --quality 95` | 关闭 KFB JPEG 直拷，并以质量 95 编码解码后的块 |
+| `--compression deflate` | 快速级别 1 的无损压缩，保留读取器返回的 RGB 像素 |
 | `--compression none` | 无压缩，保留 RGB 像素，但文件可能非常大 |
 | `--level0-only` | 只输出最高分辨率层，减少总读写量 |
 | `--overwrite` | 成功转换后替换已有目标，默认拒绝覆盖 |
@@ -93,7 +94,7 @@ uv run --extra tiff-codecs kfb-to-tiff D:/slides D:/tiff --recursive --jobs 2 --
 默认快速路径检查 JPEG 标记、尺寸和颜色采样，不完整解码每个原始块。
 若需要检查原始压缩数据，请加 `--verify-jpeg`；若要求全部像素无新增有损变化，
 使用 `--compression deflate` 或 `--compression none`。
-“无损”指保留已解码的 KFB 像素，不能恢复 KFB 原始 JPEG 压缩前的信息。
+这里的“无损”指保留源读取器返回的已解码 RGB 像素。
 
 输出总是 BigTIFF，支持超过 4 GiB 的文件；打开软件需要支持 BigTIFF。
 原有缩小层使用 TIFF SubIFDs 保存。一些第三方读取器仅识别整数倍率金字塔；
@@ -107,9 +108,9 @@ uv run --extra tiff-codecs kfb-to-tiff D:/slides D:/tiff --recursive --jobs 2 --
 ## Python 调用
 
 ```python
-from wsi_patchkit.kfb_to_tiff import convert_kfb_to_tiff
+from wsi_patchkit.convert import convert_to_tiff
 
-result = convert_kfb_to_tiff(
+result = convert_to_tiff(
     "D:/slides/sample.kfb",
     "D:/tiff/sample.tiff",
     workers=4,

@@ -1,14 +1,14 @@
-# Segment推理端 → WSI Patchkit 预测 Mask 交付契约
+# 推理端 → WSI Patchkit 预测 Mask 交付契约
 
 状态：v1
-适用范围：上游Segment推理框架将局部或完整 WSI 分割结果交给 WSI Patchkit 展示
+适用范围：上游推理框架将局部或完整 WSI 分割结果交给 WSI Patchkit 展示
 规范关键词：`必须`、`不得`、`应当`、`可以`
 
 ## 1. 目标与边界
 
 本契约只规定预测栅格如何被 Patchkit 定位、读取和显示，不规定模型、类别体系、推理流程或指标计算。
 
-- Segment 负责模型推理、窗口融合、类别定义、预测有效性和输出文件生成。
+- 推理端负责模型推理、窗口融合、类别定义、预测有效性和输出文件生成。
 - Patchkit 负责物理坐标映射、局部读取、调色、透明覆盖和浏览器展示。
 - Patchkit 不得根据像素值猜测背景、未预测区域或类别含义。
 - Patchkit 不负责根据窗口级输出生成最终预测 mask。
@@ -31,7 +31,7 @@ prediction-preview.tif      # 可选、可重新生成
 
 ## 3. `prediction-index.tif`
 
-`prediction-index.tif` 是单通道类别索引图。每个像素保存 Segment 定义的类别 ID。
+`prediction-index.tif` 是单通道类别索引图。每个像素保存 推理端定义的类别 ID。
 
 ### 3.1 必须满足
 
@@ -140,7 +140,7 @@ y: [ 500, 1524) μm
 
 所有矩形必须使用半开区间 `[x0, x1) × [y0, y1)`。`dimensions` 的顺序是 `(width, height)`，与 NumPy 数组的 `(height, width)` 不同。
 
-Segment 不得仅依赖 mask 尺寸让 Patchkit猜测其与 WSI 的对应关系。
+推理端不得仅依赖 mask 尺寸让 Patchkit猜测其与 WSI 的对应关系。
 
 ## 7. Manifest
 
@@ -189,7 +189,7 @@ Segment 不得仅依赖 mask 尺寸让 Patchkit猜测其与 WSI 的对应关系�
 | `classes`           | 是   | 类别 ID 必须唯一，RGBA 每项必须在 0–255 |
 | `fragments`         | 是   | 至少包含一个片段                         |
 
-类别名称仅用于 legend 展示，由 Segment 定义；Patchkit 不解释名称含义。
+类别名称仅用于 legend 展示，由推理端定义；Patchkit 不解释名称含义。
 
 ### 7.2 Fragment 字段
 
@@ -203,11 +203,11 @@ Segment 不得仅依赖 mask 尺寸让 Patchkit猜测其与 WSI 的对应关系�
 | `dimensions`    | 是       | 两个正整数，顺序为 width、height       |
 | `revision`      | 是       | 文件内容变化时必须变化，用于缓存失效   |
 
-第一版中 fragment 应当互不重叠。若存在重叠，Segment 必须先完成融合再输出；Patchkit 不根据类别或概率解决冲突。
+第一版中 fragment 应当互不重叠。若存在重叠，推理端必须先完成融合再输出；Patchkit 不根据类别或概率解决冲突。
 
 ## 8. 已着色预览
 
-Segment 可以额外输出 RGB/RGBA 预览，供不支持 indexed mask 的工具使用，但必须满足：
+推理端可以额外输出 RGB/RGBA 预览，供不支持 indexed mask 的工具使用，但必须满足：
 
 - 不得替代 `prediction-index.tif` 成为唯一规范结果。
 - 不得用于指标计算或类别恢复。
@@ -238,7 +238,7 @@ Patchkit 可以裁剪超出 WSI 物理范围的片段部分，但不得移动、
 
 ## 10. 双方职责摘要
 
-### Segment 必须负责
+### 模型推理必须负责
 
 - 生成最终融合后的 indexed prediction；
 - 准确定义 coverage；
@@ -261,7 +261,7 @@ Patchkit 可以裁剪超出 WSI 物理范围的片段部分，但不得移动、
 - 推断类别含义；
 - 推断哪个值是背景或未预测；
 - 执行窗口融合、概率融合或模型推理；
-- 修改 Segment 输出；
+- 修改 推理端输出；
 - 计算分割指标。
 
 ## 11. 版本演进
