@@ -35,10 +35,10 @@
   const cropStatus = document.querySelector("#crop-status");
   const cropOverlay = document.querySelector("#crop-overlay");
   const cropOverlaySize = document.querySelector("#crop-overlay-size");
-  const overlayTool = document.querySelector("#overlay-tool");
   const overlayPanel = document.querySelector("#overlay-panel");
-  const overlayClose = document.querySelector("#overlay-close");
+  const overlayDockToggle = document.querySelector("#overlay-dock-toggle");
   const overlayList = document.querySelector("#overlay-list");
+  const annotationToggle = document.querySelector("#annotation-toggle");
 
   let selectedSlideId = null;
   let currentSlide = null;
@@ -52,6 +52,8 @@
   let cropOverlayAdded = false;
   let overlayItems = new Map();
   let overlayControls = new Map();
+  let annotationEditor = null;
+  let previewOverlayId = null;
   const detectionItems = new Map();
   let detectionTimer = null;
 
@@ -137,10 +139,13 @@
       Math.min(slide.width, rect.x + rect.width + padding) * slide.mpp[0],
       Math.min(slide.height, rect.y + rect.height + padding) * slide.mpp[1],
     ];
-    entry.points = [];
-    drawDetections(entry);
-    if (queryBounds[0] >= queryBounds[2] || queryBounds[1] >= queryBounds[3]) return;
+    if (queryBounds[0] >= queryBounds[2] || queryBounds[1] >= queryBounds[3]) {
+      entry.points = [];
+      drawDetections(entry);
+      return;
+    }
     entry.status.textContent = "正在加载局部检测点…";
+    const points = [];
     try {
       let cursor = 0;
       do {
@@ -156,10 +161,11 @@
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const result = await response.json();
         if (controller.signal.aborted || currentSlide !== slide) return;
-        entry.points.push(...result.points);
+        points.push(...result.points);
         cursor = result.next_cursor;
         // Draw after all pages arrive, avoiding repeated full redraws in dense regions.
       } while (cursor !== null);
+      entry.points = points;
       drawDetections(entry);
       entry.status.textContent = `局部 ${entry.points.length.toLocaleString()} 个点`;
     } catch (error) {
@@ -235,7 +241,7 @@
   }
 
   for (const panel of document.querySelectorAll(
-    ".slide-menu, .overlay-panel, .crop-panel",
+    ".slide-menu, .crop-panel",
   )) {
     makePanelMovable(panel);
   }
@@ -302,7 +308,7 @@
     const entry = overlayItems.get(overlayId);
     if (!entry) return;
     entry.opacity = opacity;
-    if (entry.item) entry.item.setOpacity(opacity);
+    if (entry.item) entry.item.setOpacity(previewOverlayId === overlayId ? 0 : opacity);
   }
 
   function loadOverlay(record, opacity, style) {
@@ -326,7 +332,7 @@
           return;
         }
         entry.item = event.item;
-        event.item.setOpacity(entry.opacity);
+        event.item.setOpacity(previewOverlayId === record.id ? 0 : entry.opacity);
       },
       error: () => {
         if (currentSlide?.id === slideId && overlayItems.get(record.id) === entry) {
@@ -341,6 +347,10 @@
     overlayControls = new Map();
     const overlays = currentSlide?.overlays || [];
     const records = new Map(overlays.map(record => [record.id, record]));
+    const editing = annotationEditor?.active();
+    if (editing && JSON.stringify(records.get(editing.record.id)) !== JSON.stringify(editing.record)) {
+      annotationEditor.close();
+    }
     for (const [id, controls] of previous) {
       const record = records.get(id);
       if (record && JSON.stringify(record) === JSON.stringify(controls.record)) continue;
@@ -352,8 +362,6 @@
       detection?.canvas.remove();
       detectionItems.delete(id);
     }
-    overlayTool.disabled = overlays.length === 0;
-    if (!overlays.length) overlayPanel.hidden = true;
     const rows = overlays.map((record) => {
       const old = previous.get(record.id);
       if (old && JSON.stringify(record) === JSON.stringify(old.record)) {
@@ -415,12 +423,13 @@
           .join(""),
       ).join("");
       const updateOverlay = () => {
+        if (annotationEditor?.active()?.record.id === record.id) annotationEditor.refresh();
         if (record.encoding === "objects") {
           const entry = detectionItems.get(record.id);
           if (entry) drawDetections(entry);
           return;
         }
-        if (checkbox.checked) loadOverlay(record, Number(opacity.value), styleValue());
+        if (checkbox.checked && previewOverlayId !== record.id) loadOverlay(record, Number(opacity.value), styleValue());
       };
       const controls = {record, row, checkbox, opacity, classSettings, heatmapDisplay, updateOverlay};
       overlayControls.set(record.id, controls);
@@ -480,22 +489,24 @@
       }
 
       checkbox.addEventListener("change", () => {
+        if (annotationEditor?.active()?.record.id === record.id) annotationEditor.refresh();
         if (record.encoding === "objects") {
           updateDetections();
           return;
         }
         const value = Number(opacity.value);
-        if (checkbox.checked) loadOverlay(record, value, styleValue());
+        if (checkbox.checked && previewOverlayId !== record.id) loadOverlay(record, value, styleValue());
         else setOverlayOpacity(record.id, 0);
       });
       opacity.addEventListener("input", () => {
+        if (annotationEditor?.active()?.record.id === record.id) annotationEditor.refresh();
         if (record.encoding === "objects") {
           updateOverlay();
           return;
         }
         if (checkbox.checked) {
           const value = Number(opacity.value);
-          loadOverlay(record, value, styleValue());
+          if (previewOverlayId !== record.id) loadOverlay(record, value, styleValue());
           setOverlayOpacity(record.id, value);
         }
       });
@@ -599,9 +610,49 @@
         shape.addEventListener("change", updateOverlay);
         row.append(radiusLabel, shapeLabel, status);
       }
+      if (annotationEditor && record.encoding === "indexed" && classSettings.length) {
+        const action = document.createElement("button");
+        action.type = "button";
+        action.className = "annotation-layer-action";
+        action.textContent = "编辑此图层";
+        action.setAttribute("aria-pressed", "false");
+        action.addEventListener("click", () => annotationEditor.open(controls));
+        controls.annotationAction = action;
+        row.append(action);
+      }
       return row;
     });
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "overlay-empty";
+      empty.textContent = "当前切片没有图层";
+      rows.push(empty);
+    }
     overlayList.replaceChildren(...rows);
+    updateAnnotationAvailability();
+  }
+
+  function editableLayers() {
+    return [...overlayControls.values()].filter(({annotationAction}) => annotationAction);
+  }
+
+  function updateAnnotationAvailability(active = annotationEditor?.active()) {
+    if (!annotationEditor) return;
+    annotationToggle.disabled = !currentItem() || editableLayers().length === 0;
+    for (const controls of editableLayers()) {
+      controls.annotationAction.disabled = annotationToggle.disabled;
+      controls.annotationAction.setAttribute("aria-pressed", String(controls === active));
+    }
+  }
+
+  function setLayerDockExpanded(expanded) {
+    overlayPanel.classList.toggle("is-collapsed", !expanded);
+    overlayList.hidden = !expanded;
+    const label = expanded ? "收起图层" : "展开图层";
+    overlayDockToggle.setAttribute("aria-expanded", String(expanded));
+    overlayDockToggle.setAttribute("aria-label", label);
+    overlayDockToggle.title = label;
+    overlayDockToggle.textContent = expanded ? "›" : "‹";
   }
 
   function displayOverlays() {
@@ -889,6 +940,7 @@
 
   function setCropActive(active) {
     cropActive = Boolean(active && currentItem() && currentSlide);
+    if (cropActive) annotationEditor?.close();
     cropTool.setAttribute("aria-pressed", String(cropActive));
     cropPanel.hidden = !cropActive;
     if (cropActive) {
@@ -977,6 +1029,7 @@
     selectedSlideId = slideId;
     pendingLinkedSlide = null;
     const sequence = ++openSequence;
+    annotationEditor?.close();
     clearDetections();
     overlayControls = new Map();
     slideRequestController?.abort();
@@ -990,6 +1043,7 @@
       overlayItems = new Map();
     }
     currentSlide = null;
+    populateOverlayControls();
     notifyCropChange();
     currentSlideLabel.textContent = record.path || slideId;
     for (const item of slideList.querySelectorAll("button[data-slide-id]")) {
@@ -1406,6 +1460,7 @@
       loadTilesWithAjax: true,
       maxImageCacheCount: 128,
       preserveViewport: false,
+      preserveImageSizeOnResize: true,
       animationTime: 0.45,
       springStiffness: 8,
       zoomPerScroll: 1.25,
@@ -1424,6 +1479,20 @@
         dragToPan: true,
         flickEnabled: true,
         dblClickToZoom: true,
+      },
+    });
+
+    annotationEditor = window.patchkitAnnotations.createEditor({
+      viewer, currentItem, currentSlide: () => currentSlide,
+      onReplace(controls, replace) {
+        const id = controls.record.id;
+        previewOverlayId = replace ? id : null;
+        setOverlayOpacity(id, controls.checkbox.checked ? Number(controls.opacity.value) : 0);
+        if (!replace && controls.checkbox.checked) controls.updateOverlay();
+      },
+      onActive(active) {
+        if (active && cropActive) setCropActive(false);
+        updateAnnotationAvailability(active);
       },
     });
 
@@ -1453,12 +1522,6 @@
       },
     };
 
-    viewer.addHandler("viewport-change", () => {
-      // Rebuild the pending queue for the current view instead of fetching
-      // tiles queued along an earlier pan/zoom path. Active jobs stay bounded.
-      viewer.imageLoader.clear();
-    });
-
     viewer.addHandler("open", () => {
       const item = currentItem();
       if (!item || !currentSlide) return;
@@ -1473,6 +1536,7 @@
       hideStatus();
       updateViewportStatus();
       displayOverlays();
+      updateAnnotationAvailability();
       // Reconcile changes that arrived while the base image was opening.
       refreshSlideSelection();
       if (cropActive) initializeCropRegion();
@@ -1568,12 +1632,16 @@
       viewer.viewport.goHome();
     });
     cropTool.addEventListener("click", () => setCropActive(!cropActive));
-    overlayTool.addEventListener("click", () => {
-      if (!overlayTool.disabled) overlayPanel.hidden = !overlayPanel.hidden;
+    annotationToggle.addEventListener("click", () => {
+      if (annotationEditor.active()) annotationEditor.close();
+      else {
+        const candidates = editableLayers();
+        const target = candidates.find(({checkbox}) => checkbox.checked) ?? candidates[0];
+        if (target) annotationEditor.open(target);
+      }
     });
-    overlayClose.addEventListener("click", () => {
-      overlayPanel.hidden = true;
-      overlayTool.focus();
+    overlayDockToggle.addEventListener("click", () => {
+      setLayerDockExpanded(overlayList.hidden);
     });
     cropClose.addEventListener("click", () => setCropActive(false));
     for (const input of [cropX, cropY, cropWidth, cropHeight]) {

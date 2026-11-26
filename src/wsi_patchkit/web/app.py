@@ -66,6 +66,8 @@ from .workers import TileWorkerPool
 _STATIC_DIR = Path(__file__).with_name("static")
 _LOGGER = logging.getLogger(__name__)
 _STATIC_ASSETS = {
+    "annotations.js": (_STATIC_DIR / "annotations.js").read_bytes(),
+    "annotations.css": (_STATIC_DIR / "annotations.css").read_bytes(),
     "viewer-crops.js": (_STATIC_DIR / "viewer-crops.js").read_bytes(),
     "personal.js": (_STATIC_DIR / "personal.js").read_bytes(),
     "personal.css": (_STATIC_DIR / "personal.css").read_bytes(),

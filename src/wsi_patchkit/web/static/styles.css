@@ -471,7 +471,7 @@ main {
   font-size: 13px;
 }
 
-#overlay-close {
+#overlay-dock-toggle {
   height: 26px;
   min-width: 26px;
   padding: 0;

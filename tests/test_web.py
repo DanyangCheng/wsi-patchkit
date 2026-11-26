@@ -512,6 +512,8 @@ async def test_viewer_serves_metadata_tiles_and_frontend(tmp_path: Path) -> None
         )
         index = await client.get("/")
         script = await client.get("/static/app.js")
+        annotations = await client.get("/static/annotations.js")
+        annotation_styles = await client.get("/static/annotations.css")
 
     assert slides.status_code == 200
     assert slides.json() == [{"id": "case-001", "has_predictions": False}]
@@ -527,8 +529,28 @@ async def test_viewer_serves_metadata_tiles_and_frontend(tmp_path: Path) -> None
     assert cached.status_code == 304
     assert index.status_code == 200
     assert "WSI PatchKit Viewer" in index.text
-    assert "/static/styles.css?v=18" in index.text
-    assert "/static/app.js?v=26" in index.text
+    assert "/static/styles.css?v=19" in index.text
+    assert "/static/app.js?v=29" in index.text
+    assert "/static/annotations.js?v=9" in index.text
+    assert 'data-annotation-tool="erase"' in index.text
+    assert "/static/annotations.css?v=8" in index.text
+    assert annotations.status_code == annotation_styles.status_code == 200
+    toolbar, _, workspace = index.text.partition("</header>")
+    assert 'id="overlay-tool"' not in toolbar
+    assert 'id="annotation-toggle"' not in toolbar
+    assert 'id="annotation-toggle"' in workspace
+    assert 'id="annotation-panel" class="is-collapsed"' in workspace
+    before_mask_tools, mask_tools_marker, mask_tools = workspace.partition(
+        'id="annotation-mask-tools" class="annotation-strip" role="group" aria-label="掩码工具" hidden'
+    )
+    assert mask_tools_marker
+    assert 'id="annotation-class"' not in before_mask_tools
+    strip_controls, status_marker, _ = mask_tools.partition('id="annotation-status"')
+    assert 'id="annotation-tools" class="annotation-strip-content"' in strip_controls
+    assert '<select id="annotation-class" aria-label="编辑类别">' in strip_controls
+    assert 'for="annotation-class"' not in strip_controls
+    assert status_marker
+    assert 'id="overlay-dock-toggle"' in workspace
     assert "/static/viewer-crops.js?v=2" in index.text
     assert 'href="/personal"' in index.text
     assert 'href="/crops"' not in index.text

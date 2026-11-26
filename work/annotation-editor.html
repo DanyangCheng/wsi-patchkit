@@ -1,0 +1,163 @@
+<style>
+  #wsi-annotation-preview {
+    color-scheme: dark;
+    background: #0e1218;
+    color: #e8edf5;
+    font: 14px system-ui, sans-serif;
+    border: 1px solid #29313d;
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  #wsi-annotation-preview * { box-sizing: border-box; }
+  #wsi-annotation-preview [hidden] { display: none; }
+  #wsi-annotation-preview header, #wsi-annotation-preview footer {
+    display: flex; align-items: center; flex-wrap: wrap;
+    gap: 8px 14px; padding: 10px 14px;
+  }
+  #wsi-annotation-preview header { border-bottom: 1px solid #29313d; }
+  #wsi-annotation-preview footer { border-top: 1px solid #29313d; color: #aebaca; }
+  #wsi-annotation-preview button, #wsi-annotation-preview select {
+    background: #181f29; color: inherit; border: 1px solid #354253;
+    border-radius: 5px; padding: 6px 9px; font: inherit;
+  }
+  #wsi-annotation-preview button[aria-pressed="true"] {
+    border-color: #6be2c5; color: #a2f5e2; background: #16342f;
+  }
+  #wsi-annotation-preview .wsi-status { margin-inline-start: auto; }
+  #wsi-annotation-preview .wsi-body { display: grid; grid-template-columns: minmax(0, 1fr) 230px; }
+  #wsi-annotation-preview .wsi-image {
+    display: grid; grid-template-rows: auto 1fr;
+    min-width: 0; min-height: 270px; background: #17161e;
+  }
+  #wsi-annotation-preview .wsi-tools {
+    display: flex; flex-wrap: wrap; gap: 5px; padding: 9px; background: #10151d;
+  }
+  #wsi-annotation-preview .wsi-stage {
+    position: relative; min-height: 190px; isolation: isolate;
+    background: radial-gradient(ellipse at 49% 52%, #352531, #17161e 72%);
+  }
+  #wsi-annotation-preview .wsi-tissue {
+    position: absolute; inset: 10% 9%;
+    clip-path: polygon(0 52%, 7% 22%, 23% 23%, 36% 9%, 51% 14%, 65% 4%, 82% 14%, 97% 37%, 96% 61%, 81% 80%, 69% 72%, 54% 91%, 36% 99%, 23% 82%, 9% 79%);
+    background:
+      radial-gradient(ellipse, #8d578ba0 0 2px, transparent 3px) 0 0 / 12px 9px,
+      radial-gradient(ellipse, #79416f8c 0 1px, transparent 3px) 5px 5px / 8px 11px,
+      radial-gradient(ellipse at 36% 54%, #e8aabd, #d28fa8 45%, #bc709d 74%);
+  }
+  #wsi-annotation-preview .wsi-region {
+    position: absolute; inset: 25% 21% 22% 19%; background: #55eed9;
+    clip-path: polygon(3% 49%, 24% 31%, 38% 32%, 58% 6%, 84% 19%, 98% 42%, 83% 71%, 56% 64%, 34% 94%, 10% 76%);
+    opacity: var(--wsi-opacity, .53);
+  }
+  #wsi-annotation-preview .wsi-points {
+    position: absolute; inset: 24% 24%; opacity: var(--wsi-opacity, .83);
+    background:
+      radial-gradient(circle at 19% 40%, #93fff1 0 4px, #18282e 4px 6px, transparent 7px),
+      radial-gradient(circle at 39% 68%, #93fff1 0 4px, #18282e 4px 6px, transparent 7px),
+      radial-gradient(circle at 54% 33%, #ffd0ee 0 4px, #382235 4px 6px, transparent 7px),
+      radial-gradient(circle at 72% 58%, #93fff1 0 4px, #18282e 4px 6px, transparent 7px),
+      radial-gradient(circle at 87% 32%, #ffd0ee 0 4px, #382235 4px 6px, transparent 7px);
+  }
+  #wsi-annotation-preview .wsi-mode { color: #aebaca; }
+  #wsi-annotation-preview aside {
+    min-width: 0; padding: 12px; border-left: 1px solid #29313d;
+    display: flex; align-content: start; flex-direction: column; gap: 12px;
+  }
+  #wsi-annotation-preview aside label { display: grid; gap: 5px; }
+  #wsi-annotation-preview input[type="range"] { width: 100%; accent-color: #6be2c5; }
+  #wsi-annotation-preview .wsi-save {
+    margin-inline-start: auto; color: #10231e; background: #6be2c5; padding: 6px 9px; border-radius: 5px;
+  }
+  @media (max-width: 560px) {
+    #wsi-annotation-preview .wsi-body { grid-template-columns: 1fr; }
+    #wsi-annotation-preview aside { border-left: 0; border-top: 1px solid #29313d; }
+  }
+</style>
+<section id="wsi-annotation-preview" aria-label="WSI 标签编辑界面示意">
+  <header>
+    <strong>WSI Patchkit</strong>
+    <span>示例切片</span>
+    <span class="wsi-status">编辑标签</span>
+  </header>
+  <div class="wsi-body">
+    <div class="wsi-image">
+      <div class="wsi-tools" role="group" aria-label="绘图工具"></div>
+      <div class="wsi-stage" role="img" aria-label="示意切片与人工修订图层">
+        <div class="wsi-tissue"></div>
+        <div class="wsi-points"></div>
+        <div class="wsi-region" hidden></div>
+      </div>
+    </div>
+    <aside>
+      <label>编辑图层
+        <select class="wsi-layer">
+          <option value="points">检测对象 · 人工修订</option>
+          <option value="region">分割掩码 · 人工修订</option>
+        </select>
+      </label>
+      <label>当前类别
+        <select class="wsi-class"><option>类别 A</option><option>类别 B</option></select>
+      </label>
+      <label class="wsi-opacity-label">修订层透明度
+        <input class="wsi-opacity" type="range" min="0" max="100" value="68">
+      </label>
+    </aside>
+  </div>
+  <footer>
+    <span class="wsi-mode" aria-live="polite">选择工具以查看操作方式</span>
+    <span class="wsi-save">保存修订</span>
+  </footer>
+</section>
+<script>
+  (() => {
+    const root = document.getElementById("wsi-annotation-preview");
+    const layer = root.querySelector(".wsi-layer");
+    const toolbar = root.querySelector(".wsi-tools");
+    const status = root.querySelector(".wsi-mode");
+    const stage = root.querySelector(".wsi-stage");
+    const opacity = root.querySelector(".wsi-opacity");
+    const category = root.querySelector(".wsi-class");
+    const marks = {
+      points: root.querySelector(".wsi-points"),
+      region: root.querySelector(".wsi-region"),
+    };
+    const tools = {
+      points: [
+        ["选择", "选中对象后可移动、改类或删除"],
+        ["点", "点击画布添加一个对象中心点"],
+        ["套索多选", "圈选对象中心，批量改类或删除"],
+      ],
+      region: [
+        ["选择", "选中轮廓后可拖动顶点"],
+        ["多边形", "逐点描边，闭合后填充当前类别"],
+        ["画笔", "在笔迹覆盖的像素写入当前类别"],
+        ["恢复预测", "擦除笔迹覆盖区域内的人工改动"],
+      ],
+    };
+    function renderToolbar() {
+      for (const [kind, mark] of Object.entries(marks)) mark.hidden = kind !== layer.value;
+      toolbar.replaceChildren(...tools[layer.value].map(([name, hint], index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = name;
+        button.setAttribute("aria-pressed", String(index === 0));
+        button.addEventListener("click", () => {
+          for (const tool of toolbar.children) tool.setAttribute("aria-pressed", String(tool === button));
+          status.textContent = hint;
+        });
+        return button;
+      }));
+      status.textContent = tools[layer.value][0][1];
+    }
+    function renderOpacity() {
+      stage.style.setProperty("--wsi-opacity", opacity.value / 100);
+    }
+    layer.addEventListener("change", renderToolbar);
+    opacity.addEventListener("input", renderOpacity);
+    category.addEventListener("change", () => {
+      status.textContent = "当前类别 · " + category.value;
+    });
+    renderToolbar();
+    renderOpacity();
+  })();
+</script>

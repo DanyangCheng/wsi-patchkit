@@ -1,0 +1,233 @@
+.viewer-layout {
+  --annotation-right-dock-width: 46px;
+  display: flex;
+  align-items: stretch;
+}
+
+@media (min-width: 691px) {
+  .viewer-layout:has(> .layer-dock:not(.is-collapsed)) {
+    --annotation-right-dock-width: min(310px, 34vw);
+  }
+}
+
+.viewer-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+#annotation-panel,
+.overlay-panel.layer-dock {
+  position: relative;
+  inset: auto;
+  z-index: 10;
+  flex: 0 0 auto;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: #10151d;
+  box-shadow: none;
+}
+
+#annotation-panel {
+  z-index: 11;
+  width: 190px;
+  border-right: 1px solid #29313d;
+}
+
+.annotation-dock-body {
+  height: 100%;
+  padding: 10px;
+  overflow-y: auto;
+}
+
+.overlay-panel.layer-dock {
+  width: min(310px, 34vw);
+  padding: 10px;
+  overflow: auto;
+  border-left: 1px solid #29313d;
+}
+
+#annotation-panel.is-collapsed,
+.overlay-panel.layer-dock.is-collapsed {
+  width: 46px;
+}
+
+#annotation-panel.is-collapsed .annotation-dock-body,
+.overlay-panel.layer-dock.is-collapsed {
+  padding-inline: 5px;
+}
+
+#annotation-controls[hidden],
+#annotation-mask-tools[hidden],
+#annotation-radius-control[hidden],
+#overlay-list[hidden] {
+  display: none;
+}
+
+.annotation-dock-title,
+.layer-dock .overlay-panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 10px;
+  gap: 8px;
+}
+
+.layer-dock .overlay-panel-title { cursor: auto; }
+
+#annotation-panel.is-collapsed .annotation-dock-title strong,
+#annotation-panel.is-collapsed .tool-label,
+.layer-dock.is-collapsed .overlay-panel-title strong {
+  display: none;
+}
+
+.viewer-layout .crop-panel {
+  width: min(390px, calc(100% - 36px));
+}
+
+.annotation-strip {
+  position: absolute;
+  top: 10px;
+  left: calc(100% + 8px);
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 100% - var(--annotation-right-dock-width) - 16px));
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  pointer-events: none;
+}
+
+.annotation-strip-content {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 6px;
+  border: 1px solid #3a4b5e;
+  border-radius: 9px;
+  background: #10151df5;
+  pointer-events: auto;
+}
+
+#annotation-editor-controls {
+  min-inline-size: 0;
+  margin: 7px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+#annotation-controls {
+  padding-top: 12px;
+  margin-top: 12px;
+  border-top: 1px solid #29313d;
+}
+
+#annotation-controls {
+  display: grid;
+  gap: 6px;
+}
+
+#annotation-toggle,
+.annotation-pan {
+  width: 100%;
+}
+
+#annotation-toggle,
+.annotation-pan {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+#annotation-panel.is-collapsed #annotation-toggle,
+#annotation-panel.is-collapsed .annotation-pan {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+#annotation-tools button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-height: 34px;
+  padding: 4px;
+  font-size: 16px;
+}
+
+#annotation-radius-control { flex: 0 0 42px; }
+
+#annotation-toggle[aria-expanded="true"],
+#annotation-panel button[data-annotation-tool][aria-pressed="true"],
+.annotation-layer-action[aria-pressed="true"] {
+  background: #173932;
+  border-color: #57bba5;
+  color: #adf3e3;
+}
+
+.annotation-class-picker,
+.annotation-actions { display: flex; align-items: center; gap: 6px; }
+.annotation-class-picker {
+  flex: 0 0 116px;
+  margin-inline-start: 6px;
+}
+.annotation-class-picker select { min-width: 0; flex: 1; }
+#annotation-color { width: 13px; height: 13px; flex: none; border-radius: 3px; }
+#annotation-radius {
+  appearance: textfield;
+  width: 100%;
+  min-height: 32px;
+  padding-inline: 2px;
+  text-align: center;
+}
+#annotation-radius::-webkit-inner-spin-button,
+#annotation-radius::-webkit-outer-spin-button { appearance: none; }
+.annotation-actions button { flex: 1; }
+.annotation-layer-action { margin-top: 8px; }
+.overlay-empty { margin: 0; color: #9aa8bb; }
+
+.annotation-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
+}
+
+#annotation-status {
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: #e8edf5;
+  background: #10151de8;
+  pointer-events: none;
+}
+
+@media (max-width: 690px) {
+  #annotation-panel:not(.is-collapsed),
+  .overlay-panel.layer-dock:not(.is-collapsed) {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+  }
+
+  #annotation-panel:not(.is-collapsed) {
+    left: 0;
+    width: min(190px, calc(100% - 190px));
+  }
+
+  .overlay-panel.layer-dock:not(.is-collapsed) {
+    right: 0;
+    width: min(250px, 70vw);
+  }
+}

@@ -4,13 +4,15 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>WSI PatchKit Viewer</title>
-    <link rel="stylesheet" href="/static/styles.css?v=18" />
+    <link rel="stylesheet" href="/static/styles.css?v=19" />
+    <link rel="stylesheet" href="/static/annotations.css?v=8" />
     <script
       src="https://cdn.jsdelivr.net/npm/openseadragon@5.0.1/build/openseadragon/openseadragon.min.js"
       defer
     ></script>
     <script src="/static/auth.js" defer></script>
-    <script src="/static/app.js?v=26" defer></script>
+    <script src="/static/annotations.js?v=9" defer></script>
+    <script src="/static/app.js?v=29" defer></script>
     <script src="/static/viewer-crops.js?v=2" defer></script>
   </head>
   <body>
@@ -73,7 +75,6 @@
         />
         <button id="zoom-in" type="button" aria-label="放大">＋</button>
         <button id="home-view" type="button">全图</button>
-        <button id="overlay-tool" type="button" disabled>图层</button>
         <button id="crop-tool" type="button" aria-pressed="false">裁剪任务</button>
         <a class="toolbar-link" href="/personal">个人管理</a>
       </div>
@@ -84,73 +85,110 @@
       </div>
     </header>
 
-    <main>
-      <div id="viewer" aria-label="全切片图像查看器"></div>
-      <div id="empty-state" class="empty-state">
-        <div class="spinner" aria-hidden="true"></div>
-        <p id="status-message">正在读取切片列表…</p>
+    <main class="viewer-layout">
+      <section id="annotation-panel" class="is-collapsed" aria-label="绘图工具">
+        <div class="annotation-dock-body">
+          <div class="annotation-dock-title">
+            <strong>绘图工具</strong>
+            <button id="annotation-collapse" type="button" aria-label="展开绘图工具" aria-controls="annotation-controls" aria-expanded="false">›</button>
+          </div>
+          <button id="annotation-toggle" type="button" aria-label="编辑掩码" title="编辑掩码" aria-controls="annotation-mask-tools" aria-expanded="false" disabled><span aria-hidden="true">⊕</span><span class="tool-label">编辑掩码</span></button>
+          <fieldset id="annotation-editor-controls" aria-label="编辑设置" disabled>
+            <button type="button" class="annotation-pan" data-annotation-tool="pan" aria-label="平移" title="平移"><span aria-hidden="true">✥</span><span class="tool-label">平移</span></button>
+            <div id="annotation-controls" hidden>
+              <div class="annotation-actions">
+                <button id="annotation-undo" type="button" disabled>撤销</button>
+                <button id="annotation-redo" type="button" disabled>重做</button>
+              </div>
+              <button id="annotation-discard" type="button" disabled>放弃本地草稿</button>
+            </div>
+          </fieldset>
+        </div>
+        <div id="annotation-mask-tools" class="annotation-strip" role="group" aria-label="掩码工具" hidden>
+          <div id="annotation-tools" class="annotation-strip-content">
+            <button type="button" data-annotation-tool="polygon" aria-label="绘制多边形" title="绘制多边形"><span aria-hidden="true">⬠</span></button>
+            <button type="button" data-annotation-tool="select" aria-label="选择多边形" title="选择并编辑多边形"><span aria-hidden="true">↖</span></button>
+            <button type="button" data-annotation-tool="paint" aria-label="画笔" title="画笔"><span aria-hidden="true">✎</span></button>
+            <button type="button" data-annotation-tool="erase" aria-label="橡皮擦" title="擦除当前类别"><span aria-hidden="true">▱</span></button>
+            <div id="annotation-radius-control" hidden>
+              <input id="annotation-radius" type="number" min="1" max="512" step="1" value="12" aria-label="笔刷半径（原图像素）" title="笔刷半径（原图像素），可用 Alt + 鼠标右键横拖调整" />
+            </div>
+            <div class="annotation-class-picker">
+              <span id="annotation-color" aria-hidden="true"></span>
+              <select id="annotation-class" aria-label="编辑类别"></select>
+            </div>
+          </div>
+          <div id="annotation-status" role="status" aria-live="polite" hidden></div>
+        </div>
+      </section>
+      <div class="viewer-stage">
+        <div id="viewer" aria-label="全切片图像查看器"></div>
+        <div id="empty-state" class="empty-state">
+          <div class="spinner" aria-hidden="true"></div>
+          <p id="status-message">正在读取切片列表…</p>
+        </div>
+        <div class="help">滚轮/双指缩放 · 拖动平移 · 双击放大</div>
+        <div id="scale" class="scale" hidden>
+          <span id="scale-label"></span>
+          <i id="scale-bar"></i>
+        </div>
+        <section id="crop-panel" class="crop-panel" aria-label="裁剪任务" hidden>
+          <div class="crop-panel-title" data-panel-drag-handle>
+            <strong>裁剪任务</strong>
+            <button id="crop-close" type="button" aria-label="关闭裁剪">×</button>
+          </div>
+          <p id="crop-selection-hint" class="crop-hint" role="status">拖动裁剪框或点击切片移动矩形中心。滚轮缩放，拖动空白处平移。</p>
+          <div class="crop-fields crop-coordinates">
+            <label>x <input id="crop-x" type="number" min="0" step="1" /></label>
+            <label>y <input id="crop-y" type="number" min="0" step="1" /></label>
+          </div>
+          <div class="crop-fields crop-size">
+            <label>宽 <input id="crop-width" type="number" min="1" step="1" /></label>
+            <label>高 <input id="crop-height" type="number" min="1" step="1" /></label>
+          </div>
+          <div class="crop-fields">
+            <label>
+              Level
+              <select id="crop-level" aria-label="裁剪 Level"></select>
+              <output id="crop-level-mpp" class="crop-level-mpp" aria-live="polite"></output>
+            </label>
+            <label>
+              格式
+              <select id="crop-format">
+                <option value="png">PNG</option>
+                <option value="jpg">JPEG</option>
+              </select>
+            </label>
+            <label class="crop-filename">
+              文件名（可选）
+              <input id="crop-filename" type="text" maxlength="200" placeholder="自动生成" />
+            </label>
+          </div>
+          <div class="crop-fields"><label>目标 MPP（0 为原生层级）<input id="crop-target-mpp" type="number" min="0" max="1000" step="any" value="0"></label></div>
+          <div class="crop-fields">
+            <label class="crop-mask-toggle"><input id="crop-masks" type="checkbox" checked><span>保存类别掩码（PNG）</span></label>
+            <label>掩码范围
+              <select id="crop-mask-mode">
+                <option value="all">全部类别掩码</option>
+                <option value="visible">当前显示的类别掩码</option>
+              </select>
+            </label>
+          </div>
+          <button id="crop-save" class="primary" type="button">保存到服务器</button>
+          <details class="crop-section" open><summary>当前切片任务</summary><div id="crop-job-list" aria-live="polite"></div><button id="crop-jobs-more" type="button" hidden>加载更多</button></details>
+          <p id="crop-status" class="crop-status" aria-live="polite"></p>
+        </section>
+        <div id="crop-overlay" class="crop-overlay" hidden>
+          <span id="crop-overlay-size"></span>
+        </div>
       </div>
-      <div class="help">滚轮/双指缩放 · 拖动平移 · 双击放大</div>
-      <div id="scale" class="scale" hidden>
-        <span id="scale-label"></span>
-        <i id="scale-bar"></i>
-      </div>
-      <section id="overlay-panel" class="overlay-panel" aria-label="图层" hidden>
-        <div class="overlay-panel-title" data-panel-drag-handle>
+      <section id="overlay-panel" class="overlay-panel layer-dock is-collapsed" aria-label="图层">
+        <div class="overlay-panel-title">
           <strong>图层</strong>
-          <button id="overlay-close" type="button" aria-label="关闭图层">×</button>
+          <button id="overlay-dock-toggle" type="button" aria-label="展开图层" title="展开图层" aria-controls="overlay-list" aria-expanded="false">‹</button>
         </div>
-        <div id="overlay-list" class="overlay-list"></div>
+        <div id="overlay-list" class="overlay-list" hidden><p class="overlay-empty">当前切片没有图层</p></div>
       </section>
-      <section id="crop-panel" class="crop-panel" aria-label="裁剪任务" hidden>
-        <div class="crop-panel-title" data-panel-drag-handle>
-          <strong>裁剪任务</strong>
-          <button id="crop-close" type="button" aria-label="关闭裁剪">×</button>
-        </div>
-        <p id="crop-selection-hint" class="crop-hint" role="status">拖动裁剪框或点击切片移动矩形中心。滚轮缩放，拖动空白处平移。</p>
-        <div class="crop-fields crop-coordinates">
-          <label>x <input id="crop-x" type="number" min="0" step="1" /></label>
-          <label>y <input id="crop-y" type="number" min="0" step="1" /></label>
-        </div>
-        <div class="crop-fields crop-size">
-          <label>宽 <input id="crop-width" type="number" min="1" step="1" /></label>
-          <label>高 <input id="crop-height" type="number" min="1" step="1" /></label>
-        </div>
-        <div class="crop-fields">
-          <label>
-            Level
-            <select id="crop-level" aria-label="裁剪 Level"></select>
-            <output id="crop-level-mpp" class="crop-level-mpp" aria-live="polite"></output>
-          </label>
-          <label>
-            格式
-            <select id="crop-format">
-              <option value="png">PNG</option>
-              <option value="jpg">JPEG</option>
-            </select>
-          </label>
-          <label class="crop-filename">
-            文件名（可选）
-            <input id="crop-filename" type="text" maxlength="200" placeholder="自动生成" />
-          </label>
-        </div>
-        <div class="crop-fields"><label>目标 MPP（0 为原生层级）<input id="crop-target-mpp" type="number" min="0" max="1000" step="any" value="0"></label></div>
-        <div class="crop-fields">
-          <label class="crop-mask-toggle"><input id="crop-masks" type="checkbox" checked><span>保存类别掩码（PNG）</span></label>
-          <label>掩码范围
-            <select id="crop-mask-mode">
-              <option value="all">全部类别掩码</option>
-              <option value="visible">当前显示的类别掩码</option>
-            </select>
-          </label>
-        </div>
-        <button id="crop-save" class="primary" type="button">保存到服务器</button>
-        <details class="crop-section" open><summary>当前切片任务</summary><div id="crop-job-list" aria-live="polite"></div><button id="crop-jobs-more" type="button" hidden>加载更多</button></details>
-        <p id="crop-status" class="crop-status" aria-live="polite"></p>
-      </section>
-      <div id="crop-overlay" class="crop-overlay" hidden>
-        <span id="crop-overlay-size"></span>
-      </div>
     </main>
   </body>
 </html>
