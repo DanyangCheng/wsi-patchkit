@@ -51,6 +51,7 @@ from .crops import CropJobQueue, crop_output
 from .detections import DetectionOverlay, bounds
 from .exporters import CropBundle, ExporterRegistry
 from .heatmaps import HeatmapOverlay, HeatmapStyle
+from .mask_edits import read_mask_edit, validate_mask_edit
 from .overlay_reload import OverlayDirectoryScanner
 from .overlays import RGBA, IndexedOverlay, OverlayRegistry, OverlayRenderer
 from .personal_store import PersonalStore
@@ -1203,6 +1204,59 @@ def create_app(
             overlay.public_metadata()
             for overlay in overlay_registry.for_slide(slide_id).values()
         ]
+
+    def editable_overlay(
+        slide_id: str, overlay_id: str, revision: str
+    ) -> IndexedOverlay:
+        overlay = overlay_for(slide_id, overlay_id)
+        if not isinstance(overlay, IndexedOverlay):
+            raise HTTPException(400, "only indexed overlays support mask editing")
+        if overlay.cache_token != revision:
+            raise HTTPException(409, "prediction revision has changed")
+        return overlay
+
+    def mask_edit_owner(request: Request) -> str:
+        user = getattr(request.state, "user", None)
+        return user["id"] if user is not None else "local"
+
+    @app.get("/api/slides/{slide_id}/overlays/{overlay_id}/mask-edits")
+    async def get_mask_edit(
+        slide_id: str, overlay_id: str, revision: str, request: Request
+    ) -> JSONResponse:
+        """Return the current account's history for the given prediction revision."""
+        editable_overlay(slide_id, overlay_id, revision)
+        key = json.dumps([slide_id, overlay_id, revision])
+        edit = await asyncio.to_thread(
+            personal_store.get, mask_edit_owner(request), "mask_edit", key
+        )
+        if edit is None:
+            edit = {"version": None, "schema_version": 1, "cursor": 0, "operations": []}
+        return JSONResponse(edit, headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/slides/{slide_id}/overlays/{overlay_id}/mask-edits")
+    async def put_mask_edit(
+        slide_id: str, overlay_id: str, revision: str, request: Request
+    ) -> JSONResponse:
+        """Save a versioned history with level-0 coordinates and an undo/redo cursor.
+
+        Send the version from GET (null for the first save), schema_version=1,
+        cursor, and operations. A changed prediction or edit version returns 409.
+        """
+        editable_overlay(slide_id, overlay_id, revision)
+        payload = await read_mask_edit(request)
+        _, metadata = await metadata_workers.run(metadata_for, slide_id)
+        overlay = editable_overlay(slide_id, overlay_id, revision)
+        try:
+            version, edit = validate_mask_edit(payload, overlay, metadata.dimensions)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        key = json.dumps([slide_id, overlay_id, revision])
+        saved = await asyncio.to_thread(
+            personal_store.save_mask_edit, mask_edit_owner(request), key, version, edit
+        )
+        if not saved:
+            raise HTTPException(409, "mask edit version has changed")
+        return JSONResponse(edit, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/slides/{slide_id}/detections/{overlay_id}/points")
     async def detection_points(

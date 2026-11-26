@@ -196,6 +196,30 @@ class PersonalStore:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
+    def save_mask_edit(
+        self, owner: str, key: str, previous_version: str | None, edit: dict
+    ) -> bool:
+        data = json.dumps(edit)
+        with self.lock, self.db:
+            if previous_version is None:
+                result = self.db.execute(
+                    "INSERT INTO personal_records VALUES (?, 'mask_edit', ?, ?) "
+                    "ON CONFLICT(owner, kind, key) DO NOTHING",
+                    (owner, key, data),
+                )
+            else:
+                result = self.db.execute(
+                    "UPDATE personal_records SET data=? "
+                    "WHERE owner=? AND kind='mask_edit' AND key=? "
+                    "AND json_extract(data, '$.version')=?",
+                    (data, owner, key, previous_version),
+                )
+            if result.rowcount:
+                return True
+            # Accept retries when an earlier request saved the same content.
+            current = self.get(owner, "mask_edit", key)
+            return current is not None and current["version"] == edit["version"]
+
     def list(self, owner: str, kind: str) -> list[dict]:
         with self.lock:
             rows = self.db.execute(

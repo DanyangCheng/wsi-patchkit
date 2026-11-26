@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from io import BytesIO
@@ -26,6 +27,8 @@ from wsi_patchkit.web import (  # noqa: E402
     create_app,
     load_indexed_overlay_manifest,
 )
+from wsi_patchkit.web.__main__ import SlideDirectoryScanner  # noqa: E402
+from wsi_patchkit.web.auth import AdminAuth, hash_password  # noqa: E402
 
 
 @pytest.fixture
@@ -104,6 +107,133 @@ def _overlay(
             ),
         ),
     )
+
+
+@pytest.mark.anyio
+async def test_mask_edits_persist_for_each_account_and_prediction(tmp_path: Path):
+    root = tmp_path / "slides"
+    group = root / "shared"
+    group.mkdir(parents=True)
+    slide = group / "case-001.tif"
+    _write_slide(slide)
+    overlay = _overlay(tmp_path)
+    password = "mask edit test password"
+    digest = hash_password(password)
+    auth = AdminAuth("admin", digest, database_path=tmp_path / "auth.sqlite3")
+    url = "/api/slides/case-001/overlays/prediction/mask-edits"
+    params = {"revision": overlay.cache_token}
+
+    def make_app():
+        return create_app(
+            {"case-001": slide},
+            overlays={"case-001": {"prediction": overlay}},
+            slide_scanner=SlideDirectoryScanner([root], {"case-001": slide}),
+            auth=auth,
+            upload_dir=tmp_path / "uploads",
+            crop_output_dir=tmp_path / "crops",
+        )
+
+    async def login(client, username):
+        origin = {"Origin": "http://testserver"}
+        response = await client.post(
+            "/api/auth/login",
+            json={"username": username, "password": password},
+            headers=origin,
+        )
+        assert response.status_code == 200, response.text
+        return {**origin, "X-CSRF-Token": response.json()["csrf_token"]}
+
+    polygon = {
+        "id": "a" * 32,
+        "type": "polygon",
+        "class_id": 1,
+        "points": [[1, 1], [3, 1], [2, 3]],
+    }
+    erase = {
+        "id": "b" * 32,
+        "type": "brush_stroke",
+        "class_id": 1,
+        "mode": "erase",
+        "radius_px": 2,
+        "points": [[0, 0], [8, 8]],
+    }
+    deletion = {
+        "id": "c" * 32,
+        "type": "delete_polygon",
+        "polygon_id": polygon["id"],
+    }
+    blank = {"version": None, "schema_version": 1, "cursor": 0, "operations": []}
+    edit = {
+        **blank,
+        "cursor": 3,
+        "operations": [polygon, {**polygon, "class_id": 2}, erase, deletion],
+    }
+
+    app = make_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client,
+    ):
+        assert (await client.get(url, params=params)).status_code == 401
+        auth_store = app.state.auth_store
+        reviewer = auth_store.create_user("reviewer", digest)
+        headers = await login(client, "admin")
+        assert (await client.get(url, params=params)).json() == blank
+        assert (await client.put(url, params=params, json=edit)).status_code == 403
+        assert (
+            await client.put(
+                url, params={"revision": "stale"}, json=edit, headers=headers
+            )
+        ).status_code == 409
+        oversized = b" " * (4 * 1024 * 1024 + 1)
+        assert (
+            await client.put(url, params=params, content=oversized, headers=headers)
+        ).status_code == 413
+        for bad_operation in (
+            {**polygon, "class_id": 99},
+            {**erase, "points": [[8.5, 0]]},
+            deletion,
+        ):
+            invalid = {**edit, "operations": [bad_operation], "cursor": 1}
+            assert (
+                await client.put(url, params=params, json=invalid, headers=headers)
+            ).status_code == 400
+        response = await client.put(url, params=params, json=edit, headers=headers)
+        assert response.status_code == 200, response.text
+        previous = response.json()
+        retry = await client.put(url, params=params, json=edit, headers=headers)
+        assert retry.json() == previous
+
+        candidates = [{**previous, "cursor": cursor} for cursor in (2, 4)]
+        responses = await asyncio.gather(
+            *(
+                client.put(url, params=params, json=candidate, headers=headers)
+                for candidate in candidates
+            )
+        )
+        assert sorted(response.status_code for response in responses) == [200, 409]
+        saved = next(response.json() for response in responses if response.is_success)
+        assert saved["operations"] == edit["operations"]
+
+        await login(client, "reviewer")
+        assert (await client.get(url, params=params)).status_code == 404
+        [shared] = app.state.file_access.refresh_groups()
+        auth_store.review_user(reviewer["id"], group_ids=[shared["id"]])
+        assert (await client.get(url, params=params)).json() == blank
+
+    app = make_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client,
+    ):
+        await login(client, "admin")
+        response = await client.get(url, params=params)
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == saved
 
 
 def test_overlay_registry_accepts_an_explicit_manifest_slide_id_alias(
