@@ -11,7 +11,7 @@
       defer
     ></script>
     <script src="/static/auth.js" defer></script>
-    <script src="/static/annotations.js?v=9" defer></script>
+    <script src="/static/annotations.js?v=10" defer></script>
     <script src="/static/app.js?v=29" defer></script>
     <script src="/static/viewer-crops.js?v=2" defer></script>
   </head>
@@ -100,7 +100,6 @@
                 <button id="annotation-undo" type="button" disabled>撤销</button>
                 <button id="annotation-redo" type="button" disabled>重做</button>
               </div>
-              <button id="annotation-discard" type="button" disabled>放弃本地草稿</button>
             </div>
           </fieldset>
         </div>
@@ -117,6 +116,10 @@
               <span id="annotation-color" aria-hidden="true"></span>
               <select id="annotation-class" aria-label="编辑类别"></select>
             </div>
+          </div>
+          <div class="annotation-strip-content" role="group" aria-label="草稿操作">
+            <button id="annotation-submit" type="button" disabled>提交到服务器</button>
+            <button id="annotation-discard" type="button" disabled>放弃本地草稿</button>
           </div>
           <div id="annotation-status" role="status" aria-live="polite" hidden></div>
         </div>

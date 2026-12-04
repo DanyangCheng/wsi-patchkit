@@ -11,9 +11,9 @@ const source = fs.readFileSync("src/wsi_patchkit/web/static/annotations.js", "ut
     };
   `);
 
-function editorContext(globals = {}) {
-  const window = {addEventListener() {}, patchkitSession: Promise.resolve({user: {id: "owner"}})};
-  vm.runInNewContext(source, {window, ...globals});
+function editorContext(globals = {}, windowOptions = {}) {
+  const window = {addEventListener() {}, ...windowOptions};
+  vm.runInNewContext(source, {window, AbortSignal, URLSearchParams, ...globals});
   return window.patchkitAnnotations;
 }
 
@@ -77,11 +77,18 @@ function element() {
     setAttribute() {}, append() {}, replaceChildren() {}, closest() { return false; },
     getContext() { return {}; },
     addEventListener(name, handler) { listeners.set(name, handler); },
-    emit(name, event) { listeners.get(name)?.(event); },
+    emit(name, event) { return listeners.get(name)?.(event); },
   };
 }
 
-test("Alt gestures pan or resize without writing drafts, while strokes retain their settings", async () => {
+const blankServer = {schema_version: 1, cursor: 0, operations: [], version: null};
+const response = (payload, status = 200, owner = "owner") => ({
+  ok: status < 400, status, json: async () => payload,
+  headers: new Map([["X-PatchKit-Mask-Owner", owner]]),
+});
+const tick = () => new Promise(setImmediate);
+
+function setupEditor({persisted = new Map(), fetch = async () => response(blankServer), owner = "owner"} = {}) {
   const elements = new Map();
   const byId = (id) => {
     if (!elements.has(id)) elements.set(id, element());
@@ -98,7 +105,6 @@ test("Alt gestures pan or resize without writing drafts, while strokes retain th
   byId("annotation-panel").classList = {toggle() { dockCollapsed = !dockCollapsed; return dockCollapsed; }};
   byId("annotation-controls").hidden = true;
   byId("annotation-radius").value = "12";
-  const persisted = new Map();
   const indexedDB = {
     open() {
       const request = {};
@@ -107,12 +113,16 @@ test("Alt gestures pan or resize without writing drafts, while strokes retain th
           transaction() {
             const transaction = {
               objectStore: () => ({
-                get(key) { return {result: persisted.get(key)}; },
+                get(key) {
+                  const read = {result: persisted.get(key)};
+                  queueMicrotask(() => read.onsuccess?.());
+                  return read;
+                },
                 put(value, key) { persisted.set(key, value); return {}; },
                 delete(key) { persisted.delete(key); return {}; },
               }),
             };
-            queueMicrotask(() => transaction.oncomplete());
+            queueMicrotask(() => queueMicrotask(() => transaction.oncomplete()));
             return transaction;
           },
         };
@@ -127,6 +137,7 @@ test("Alt gestures pan or resize without writing drafts, while strokes retain th
   viewer.element.getBoundingClientRect = () => ({left: 0, top: 0});
   const captured = [];
   viewer.element.setPointerCapture = (id) => captured.push(id);
+  viewer.element.hasPointerCapture = () => false;
   const item = {viewerElementToImageCoordinates: (point) => point};
   const layer = {
     record: {id: "mask", revision: "r1", encoding: "indexed"},
@@ -143,11 +154,18 @@ test("Alt gestures pan or resize without writing drafts, while strokes retain th
     requestAnimationFrame: () => 1,
     OpenSeadragon: {Point: class { constructor(x, y) { Object.assign(this, {x, y}); } }},
     Option: class {},
-  });
+  }, {fetch, confirm: () => true, patchkitSession: Promise.resolve({user: {id: owner}})});
   const editor = createEditor({
     viewer, currentItem: () => item, currentSlide: () => ({id: "slide", width: 100, height: 100}),
     onActive() {}, onReplace() {},
   });
+  const event = {target, isPrimary: true, button: 0, pointerId: 5, clientX: 10, clientY: 12,
+    stopPropagation() {}, preventDefault() {}};
+  return {editor, layer, byId, buttons, viewer, event, captured, persisted};
+}
+
+test("Alt gestures pan or resize without writing drafts, while strokes retain their settings", async () => {
+  const {editor, layer, byId, buttons, viewer, event, captured, persisted} = setupEditor();
   await editor.open(layer);
   assert.equal(byId("annotation-editor-controls").disabled, false);
   assert.equal(byId("annotation-mask-tools").hidden, false);
@@ -161,8 +179,6 @@ test("Alt gestures pan or resize without writing drafts, while strokes retain th
   }
   buttons.paint.emit("click");
   assert.equal(byId("annotation-radius-control").hidden, false);
-  const event = {target, isPrimary: true, button: 0, pointerId: 5, clientX: 10, clientY: 12,
-    stopPropagation() {}, preventDefault() {}};
   const panEvent = {
     ...event, altKey: true,
     stopPropagation() { assert.fail("Alt drag must reach the viewer"); },
@@ -200,14 +216,14 @@ test("Alt gestures pan or resize without writing drafts, while strokes retain th
   byId("annotation-class").emit("change");
   viewer.element.emit("pointerup", {...event, type: "pointerup", clientX: 20});
   assert.deepEqual(captured, [5, 5]);
-  await new Promise(setImmediate);
-  const [draft] = persisted.values();
+  await tick();
+  const [{draft}] = persisted.values();
   assert.equal(draft.operations.length, 1);
   assert.equal(draft.operations[0].class_id, 0);
   assert.equal(draft.operations[0].radius_px, 32);
   assert.deepEqual(draft.operations[0].points, [[10, 12], [20, 12]]);
   byId("annotation-undo").emit("click");
-  await new Promise(setImmediate);
+  await tick();
   editor.close();
   assert.equal(byId("annotation-panel").hidden, false);
   assert.equal(byId("annotation-editor-controls").disabled, true);
@@ -227,10 +243,145 @@ test("Alt gestures pan or resize without writing drafts, while strokes retain th
   byId("annotation-class").value = "0";
   byId("annotation-class").emit("change");
   viewer.element.emit("pointerup", {...event, type: "pointerup", clientX: 20});
-  await new Promise(setImmediate);
-  const [updated] = persisted.values();
+  await tick();
+  const [{draft: updated}] = persisted.values();
   assert.equal(updated.operations[1].mode, "erase");
   assert.equal(updated.operations[1].class_id, 7);
   byId("annotation-undo").emit("click");
   assert.match(byId("annotation-status").textContent, /1 项编辑/);
+});
+
+function stroke({viewer, event}) {
+  viewer.element.emit("pointerdown", event);
+  viewer.element.emit("pointerup", {...event, type: "pointerup", clientX: 20});
+}
+
+test("offline drafts survive reload and submit their history and undo cursor when reconnected", async () => {
+  let online = false, remote = blankServer;
+  const uploads = [];
+  const fetch = async (url, options) => {
+    assert.equal(url, "/api/slides/slide/overlays/mask/mask-edits?revision=r1");
+    assert.equal(options.cache, "no-store");
+    if (!online) throw new TypeError("offline");
+    if (options.method === "PUT") {
+      assert.equal(options.headers["Content-Type"], "application/json");
+      const payload = JSON.parse(options.body);
+      assert.equal(payload.version, remote.version);
+      uploads.push(payload);
+      remote = {...payload, version: "saved"};
+    }
+    return response(remote);
+  };
+  const first = setupEditor({fetch});
+  await first.editor.open(first.layer);
+  stroke(first);
+  first.byId("annotation-undo").emit("click");
+  await tick();
+
+  const reloaded = setupEditor({fetch, persisted: first.persisted});
+  await reloaded.editor.open(reloaded.layer);
+  assert.equal(reloaded.byId("annotation-redo").disabled, false);
+  assert.equal(reloaded.byId("annotation-submit").disabled, false);
+  await reloaded.byId("annotation-submit").emit("click");
+  assert.match(reloaded.byId("annotation-status").textContent, /无法连接服务器/);
+  assert.equal(reloaded.byId("annotation-submit").disabled, false);
+  online = true;
+  await reloaded.byId("annotation-submit").emit("click");
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].cursor, 0);
+  assert.equal(uploads[0].operations.length, 1);
+  assert.equal(reloaded.byId("annotation-submit").disabled, true);
+  assert.match(reloaded.byId("annotation-status").textContent, /已提交到服务器/);
+  await tick();
+
+  online = false;
+  const cached = setupEditor({fetch, persisted: first.persisted});
+  await cached.editor.open(cached.layer);
+  assert.equal(cached.byId("annotation-redo").disabled, false);
+  assert.equal(cached.byId("annotation-submit").disabled, true);
+  const otherAccount = setupEditor({fetch, persisted: first.persisted, owner: "other"});
+  await otherAccount.editor.open(otherAccount.layer);
+  assert.equal(otherAccount.byId("annotation-redo").disabled, true);
+  online = true;
+  const otherBrowser = setupEditor({fetch});
+  await otherBrowser.editor.open(otherBrowser.layer);
+  assert.equal(otherBrowser.byId("annotation-redo").disabled, false);
+  assert.equal(otherBrowser.byId("annotation-submit").disabled, true);
+});
+
+test("conflicting writes keep the local draft until the user restores the server version", async () => {
+  let remote = blankServer;
+  const fetch = async (_, options) => {
+    if (options.method === "PUT") {
+      const payload = JSON.parse(options.body);
+      assert.equal(payload.version, null);
+      return response({detail: "mask edit version has changed"}, 409);
+    }
+    return response(remote);
+  };
+  const {editor, layer, byId, persisted, viewer, event} = setupEditor({fetch});
+  await editor.open(layer);
+  stroke({viewer, event});
+  remote = {...blankServer, version: "updated"};
+  await byId("annotation-submit").emit("click");
+  assert.match(byId("annotation-status").textContent, /服务器已有新版本/);
+  assert.equal(byId("annotation-undo").disabled, false);
+  assert.equal([...persisted.values()][0].dirty, true);
+  await byId("annotation-discard").emit("click");
+  await tick();
+  assert.equal(byId("annotation-undo").disabled, true);
+  assert.equal(byId("annotation-discard").disabled, true);
+  assert.equal([...persisted.values()][0].version, "updated");
+});
+
+test("legacy local histories are preserved without assuming the server version as their base", async () => {
+  const oldDraft = {schema_version: 1, cursor: 0, operations: [{id: "old"}]};
+  const key = JSON.stringify(["owner", "slide", "mask", "r1"]);
+  const persisted = new Map([[key, oldDraft]]);
+  const fetch = async (_, {method}) => {
+    assert.equal(method, undefined);
+    return response({...blankServer, version: "existing"});
+  };
+  const {editor, layer, byId} = setupEditor({fetch, persisted});
+  await editor.open(layer);
+  assert.equal(byId("annotation-redo").disabled, false);
+  await byId("annotation-submit").emit("click");
+  assert.match(byId("annotation-status").textContent, /服务器已有新版本/);
+  assert.deepEqual(persisted.get(key), oldDraft);
+});
+
+test("a completed submission does not clear another tab's pending local edit", async () => {
+  let resolveUpload;
+  const fetch = async (_, {method, body}) => {
+    if (method === "PUT") {
+      return new Promise((resolve) => {
+        resolveUpload = () => resolve(response({...JSON.parse(body), version: "saved"}));
+      });
+    }
+    return response(blankServer);
+  };
+  const first = setupEditor({fetch});
+  const second = setupEditor({fetch, persisted: first.persisted});
+  await first.editor.open(first.layer);
+  await second.editor.open(second.layer);
+  stroke(first);
+  const upload = first.byId("annotation-submit").emit("click");
+  stroke(second);
+  await tick();
+  const [unsent] = first.persisted.values();
+  first.editor.close();
+  resolveUpload();
+  await upload;
+  await tick();
+  assert.equal([...first.persisted.values()][0], unsent);
+});
+
+test("a stale account tab does not apply or cache edits returned for another account", async () => {
+  const {editor, layer, byId, persisted} = setupEditor({
+    fetch: async () => response({...blankServer, version: "other-edit"}, 200, "other"),
+  });
+  await editor.open(layer);
+  assert.match(byId("annotation-status").textContent, /登录账号已变更/);
+  assert.equal(byId("annotation-submit").disabled, true);
+  assert.equal(persisted.size, 0);
 });

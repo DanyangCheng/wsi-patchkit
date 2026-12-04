@@ -531,7 +531,7 @@ async def test_viewer_serves_metadata_tiles_and_frontend(tmp_path: Path) -> None
     assert "WSI PatchKit Viewer" in index.text
     assert "/static/styles.css?v=19" in index.text
     assert "/static/app.js?v=29" in index.text
-    assert "/static/annotations.js?v=9" in index.text
+    assert "/static/annotations.js?v=10" in index.text
     assert 'data-annotation-tool="erase"' in index.text
     assert "/static/annotations.css?v=8" in index.text
     assert annotations.status_code == annotation_styles.status_code == 200
@@ -548,6 +548,8 @@ async def test_viewer_serves_metadata_tiles_and_frontend(tmp_path: Path) -> None
     strip_controls, status_marker, _ = mask_tools.partition('id="annotation-status"')
     assert 'id="annotation-tools" class="annotation-strip-content"' in strip_controls
     assert '<select id="annotation-class" aria-label="编辑类别">' in strip_controls
+    assert 'id="annotation-submit"' in strip_controls
+    assert 'id="annotation-discard"' in strip_controls
     assert 'for="annotation-class"' not in strip_controls
     assert status_marker
     assert 'id="overlay-dock-toggle"' in workspace

@@ -1228,12 +1228,15 @@ def create_app(
         """Return the current account's history for the given prediction revision."""
         editable_overlay(slide_id, overlay_id, revision)
         key = json.dumps([slide_id, overlay_id, revision])
+        owner = mask_edit_owner(request)
         edit = await asyncio.to_thread(
-            personal_store.get, mask_edit_owner(request), "mask_edit", key
+            personal_store.get, owner, "mask_edit", key
         )
         if edit is None:
             edit = {"version": None, "schema_version": 1, "cursor": 0, "operations": []}
-        return JSONResponse(edit, headers={"Cache-Control": "no-store"})
+        return JSONResponse(
+            edit, headers={"Cache-Control": "no-store", "X-PatchKit-Mask-Owner": owner}
+        )
 
     @app.put("/api/slides/{slide_id}/overlays/{overlay_id}/mask-edits")
     async def put_mask_edit(
@@ -1253,12 +1256,15 @@ def create_app(
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
         key = json.dumps([slide_id, overlay_id, revision])
+        owner = mask_edit_owner(request)
         saved = await asyncio.to_thread(
-            personal_store.save_mask_edit, mask_edit_owner(request), key, version, edit
+            personal_store.save_mask_edit, owner, key, version, edit
         )
         if not saved:
             raise HTTPException(409, "mask edit version has changed")
-        return JSONResponse(edit, headers={"Cache-Control": "no-store"})
+        return JSONResponse(
+            edit, headers={"Cache-Control": "no-store", "X-PatchKit-Mask-Owner": owner}
+        )
 
     @app.get("/api/slides/{slide_id}/detections/{overlay_id}/points")
     async def detection_points(

@@ -33,6 +33,68 @@
     return {schema_version: 1, cursor: 0, operations: []};
   }
 
+  const editConflict = "服务器已有新版本，本地草稿已保留。可放弃草稿以载入服务器版本。";
+
+  function maskEditUrl(slideId, {id, revision}) {
+    return `/api/slides/${encodeURIComponent(slideId)}/overlays/${encodeURIComponent(id)}/mask-edits?${new URLSearchParams({revision})}`;
+  }
+
+  async function requestMaskEdit(url, owner, payload) {
+    const options = {cache: "no-store", signal: AbortSignal.timeout(8000)};
+    if (payload) Object.assign(options, {
+      method: "PUT",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload),
+    });
+    let response;
+    try {
+      response = await window.fetch(url, options);
+    } catch (_) {
+      throw new Error("无法连接服务器，请检查网络后重试。");
+    }
+    if (!response.ok) {
+      if (response.status === 409) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.detail === "prediction revision has changed"
+          ? "预测图层已更新，草稿仍保存在原版本。请刷新图层。"
+          : editConflict);
+      }
+      if (response.status === 413) throw new Error("草稿超过服务器大小限制。");
+      if (response.status === 400) throw new Error("服务器拒绝了掩码编辑数据。");
+      throw new Error("无法访问服务器上的掩码编辑，请重试。");
+    }
+    if (response.headers.get("X-PatchKit-Mask-Owner") !== owner) {
+      throw new Error("登录账号已变更，请刷新页面。");
+    }
+    const {version, ...draft} = await response.json().catch(() => null) || {};
+    if ((version !== null && typeof version !== "string") || draft.schema_version !== 1
+      || !Array.isArray(draft.operations) || !Number.isInteger(draft.cursor)
+      || draft.cursor < 0 || draft.cursor > draft.operations.length) {
+      throw new Error("服务器返回了无法读取的掩码编辑。");
+    }
+    return {draft, version, dirty: false};
+  }
+
+  function sameHistory(first, second) {
+    return first.cursor === second.cursor
+      && JSON.stringify(first.operations) === JSON.stringify(second.operations);
+  }
+
+  function cacheSnapshot(store, key, snapshot, previous) {
+    if (snapshot.dirty) return store.put(snapshot, key);
+    const read = store.get(key);
+    read.onsuccess = () => {
+      const cached = read.result;
+      const unsent = cached?.dirty ? cached.draft : cached?.schema_version === 1 ? cached : null;
+      // Another tab may have written its own draft during the server request.
+      if (unsent && (!previous?.dirty || cached.version !== previous.version
+        || !sameHistory(unsent, previous.draft))) return;
+      if (snapshot.version) store.put(snapshot, key);
+      else store.delete(key);
+    };
+    return read;
+  }
+
   function newId() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
   }
@@ -150,6 +212,7 @@
     const radiusControl = byId("annotation-radius-control");
     const undo = byId("annotation-undo");
     const redo = byId("annotation-redo");
+    const submit = byId("annotation-submit");
     const discard = byId("annotation-discard");
     const status = byId("annotation-status");
     const canvas = document.createElement("canvas");
@@ -161,8 +224,11 @@
     const maskCanvas = document.createElement("canvas");
     const maskContext = maskCanvas.getContext("2d", {willReadFrequently: true});
 
-    let layer, slide, key, activeClassId;
+    let layer, slide, key, url, owner, activeClassId;
     let draft = blankDraft();
+    // An unknown base is undefined. A confirmed absence on the server is null.
+    let version;
+    let dirty = false, syncing = "", notice = "";
     let tool = "paint";
     let loading = false, storageError = false, space = false;
     let frame = 0, hover = null, pointer = null, polygon = null, selected = null;
@@ -170,6 +236,7 @@
     let sequence = 0, dbPromise, replaced = null, order = 0;
     let hasComposite = false;
     const memory = new Map();
+    const pendingSyncs = new Map();
     const tiles = new Map();
     const operationBounds = new WeakMap();
 
@@ -178,19 +245,28 @@
       return dbPromise;
     }
 
-    function persist() {
-      if (!key) return;
-      const destination = key;
-      const snapshot = structuredClone(draft);
+    function cacheDraft(destination, snapshot) {
+      const previous = memory.get(destination);
       memory.set(destination, snapshot);
       database().then((db) => draftTransaction(db, "readwrite", (store) => (
-        snapshot.operations.length ? store.put(snapshot, destination) : store.delete(destination)
-      ))).catch(() => {
-        if (destination === key) {
-          storageError = true;
-          updateControls();
-        }
-      });
+        cacheSnapshot(store, destination, snapshot, previous)
+      ))).then(() => reportStorage(false), () => reportStorage(true));
+
+      function reportStorage(failed) {
+        if (destination !== key || memory.get(destination) !== snapshot || storageError === failed) return;
+        storageError = failed;
+        updateControls();
+      }
+    }
+
+    function persist() {
+      dirty = true;
+      if (key) cacheDraft(key, {draft: structuredClone(draft), version, dirty});
+    }
+
+    function useDraft(snapshot) {
+      draft = structuredClone(snapshot.draft);
+      ({version, dirty} = snapshot);
     }
 
     function setReplacement(value) {
@@ -207,10 +283,16 @@
     }
 
     function updateStatus(tileFailed = false, waitingForTiles = false) {
-      const message = ["仅本地预览", layer?.record.display_name || layer?.record.id];
+      const message = [layer?.record.display_name || layer?.record.id];
       if (loading) message.push("正在读取草稿");
-      else if (draft.cursor) message.push(`${draft.cursor} 项编辑`);
-      if (storageError) message.push("草稿只能保留在当前页面");
+      else {
+        if (draft.cursor) message.push(`${draft.cursor} 项编辑`);
+        if (syncing) message.push(syncing);
+        else if (dirty) message.push("本地草稿待提交");
+        else if (version) message.push("已提交到服务器");
+      }
+      if (notice) message.push(notice);
+      if (storageError) message.push("本地缓存不可用，未提交的草稿只能保留在当前页面");
       if (tileFailed) message.push("部分预测瓦片读取失败");
       else if (waitingForTiles) message.push("正在读取预测瓦片");
       if (layer && (!layer.checkbox.checked || !Number(layer.opacity.value))) message.push("当前图层不可见");
@@ -227,12 +309,16 @@
     }
 
     function updateControls() {
+      const busy = loading || Boolean(syncing);
       const setting = layer?.classSettings.find(({item}) => item.id === activeClassId);
       swatch.style.backgroundColor = setting ? `rgb(${setting.color.join(",")})` : "";
       radiusControl.hidden = !layer || !isBrushTool();
-      undo.disabled = loading || draft.cursor === 0;
-      redo.disabled = loading || draft.cursor === draft.operations.length;
-      discard.disabled = loading || draft.operations.length === 0;
+      undo.disabled = busy || draft.cursor === 0;
+      redo.disabled = busy || draft.cursor === draft.operations.length;
+      submit.disabled = busy || !key || !dirty || Boolean(polygon);
+      discard.disabled = busy || !key || !dirty;
+      category.disabled = busy;
+      for (const button of toolButtons) button.disabled = busy;
       for (const button of toolButtons) button.setAttribute("aria-pressed", String(button.dataset.annotationTool === tool));
       updateStatus();
       requestFrame();
@@ -257,6 +343,7 @@
       layer = null;
       slide = null;
       key = null;
+      url = null;
       selected = null;
       space = false;
       hasComposite = false;
@@ -279,6 +366,9 @@
       layer = nextLayer;
       slide = nextSlide;
       draft = blankDraft();
+      version = undefined;
+      dirty = false;
+      notice = syncing = "";
       loading = true;
       storageError = false;
       category.replaceChildren(...layer.classSettings.map(({item}) => new Option(item.name, item.id)));
@@ -291,22 +381,99 @@
       toggle.setAttribute("aria-expanded", "true");
       onActive(layer);
       updateControls();
+      let account;
       try {
-        const account = await window.patchkitSession;
-        if (run !== sequence) return;
-        const destination = draftKey(account?.user?.id ?? account?.username ?? null, slide.id, layer.record.id, layer.record.revision);
-        key = destination;
-        const saved = memory.has(destination)
-          ? memory.get(destination)
-          : await draftTransaction(await database(), "readonly", (store) => store.get(destination));
-        if (run !== sequence) return;
-        if (saved?.schema_version === 1) draft = structuredClone(saved);
+        account = await window.patchkitSession;
       } catch (_) {
         if (run !== sequence) return;
+        loading = false;
         storageError = true;
+        notice = "无法获取登录状态，请刷新页面。";
+        updateControls();
+        return;
+      }
+      if (run !== sequence) return;
+      const destination = draftKey(account?.user?.id ?? account?.username ?? null, slide.id, layer.record.id, layer.record.revision);
+      key = destination;
+      url = maskEditUrl(slide.id, layer.record);
+      owner = account?.user?.id ?? "local";
+      const pending = pendingSyncs.get(destination);
+      if (pending) await pending.catch(() => {});
+      if (run !== sequence) return;
+      let saved = memory.get(destination);
+      if (!saved?.dirty) {
+        try {
+          saved = await draftTransaction(await database(), "readonly", (store) => store.get(destination)) ?? saved;
+        } catch (_) {
+          if (run !== sequence) return;
+          storageError = true;
+        }
+      }
+      if (run !== sequence) return;
+      if (saved?.schema_version === 1) saved = {draft: saved, version: undefined, dirty: true};
+      if (saved?.draft?.schema_version === 1) {
+        memory.set(destination, saved);
+        useDraft(saved);
+      }
+      try {
+        const remote = await requestMaskEdit(url, owner);
+        if (run !== sequence) return;
+        if (!dirty || sameHistory(draft, remote.draft)) {
+          useDraft(remote);
+          cacheDraft(destination, remote);
+        } else if (version === undefined && remote.version === null) {
+          version = null;
+        } else if (version !== remote.version) {
+          notice = editConflict;
+        }
+      } catch (error) {
+        if (run !== sequence) return;
+        notice = error.message;
       }
       loading = false;
-      if (run === sequence) updateControls();
+      updateControls();
+    }
+
+    async function syncDraft(message, action) {
+      const run = sequence;
+      const destination = key;
+      syncing = message;
+      notice = "";
+      updateControls();
+      const task = action(url, owner).then((snapshot) => {
+        cacheDraft(destination, snapshot);
+        return snapshot;
+      });
+      pendingSyncs.set(destination, task);
+      try {
+        const snapshot = await task;
+        if (run === sequence) useDraft(snapshot);
+      } catch (error) {
+        if (run === sequence) notice = error.message;
+      } finally {
+        pendingSyncs.delete(destination);
+        if (run === sequence) {
+          syncing = "";
+          updateControls();
+        }
+      }
+    }
+
+    async function sendDraft() {
+      if (submit.disabled || pointer || brushResize) return;
+      selected = null;
+      const snapshot = structuredClone(draft);
+      const base = version;
+      await syncDraft("正在提交草稿", async (destination, accountId) => {
+        let expected = base;
+        if (expected === undefined) {
+          const remote = await requestMaskEdit(destination, accountId);
+          if (sameHistory(snapshot, remote.draft)) return remote;
+          if (remote.version !== null) throw new Error(editConflict);
+          expected = null;
+        }
+        return requestMaskEdit(destination, accountId, {...snapshot, version: expected});
+      });
     }
 
     function commit(operation) {
@@ -324,7 +491,7 @@
 
     function changeStep(delta) {
       const cursor = draft.cursor + delta;
-      if (loading || cursor < 0 || cursor > draft.operations.length) return;
+      if (loading || syncing || cursor < 0 || cursor > draft.operations.length) return;
       cancelGesture();
       selected = null;
       draft.cursor = cursor;
@@ -365,13 +532,12 @@
     radius.addEventListener("change", () => { radius.value = String(brushRadius()); });
     undo.addEventListener("click", () => changeStep(-1));
     redo.addEventListener("click", () => changeStep(1));
-    discard.addEventListener("click", () => {
-      if (!window.confirm("放弃本图层的本地草稿？")) return;
+    submit.addEventListener("click", sendDraft);
+    discard.addEventListener("click", async () => {
+      if (discard.disabled || !window.confirm("放弃本地草稿并载入服务器版本？")) return;
       cancelGesture();
       selected = null;
-      draft = blankDraft();
-      persist();
-      updateControls();
+      await syncDraft("正在载入服务器版本", requestMaskEdit);
     });
 
     function screenPoint(event) {
@@ -414,7 +580,7 @@
 
     function startPointer(event) {
       suppressResizeMenu = false;
-      if (!layer || loading || !event.isPrimary
+      if (!layer || loading || syncing || !event.isPrimary
         || !viewer.canvas.contains(event.target) || event.target.closest(".openseadragon-overlay")) return;
       if (!pointer && !brushResize && event.altKey && event.button === 2 && isBrushTool()) {
         brushResize = {id: event.pointerId, startX: event.clientX, radius: brushRadius(), anchor: imagePoint(event)};
@@ -540,7 +706,7 @@
     }, true);
 
     document.addEventListener("keydown", (event) => {
-      if (!layer || event.target.closest("input, select, textarea, [contenteditable]")) return;
+      if (!layer || loading || syncing || event.target.closest("input, select, textarea, [contenteditable]")) return;
       if (event.key === "Alt" && !pointer) {
         hover = null;
         event.preventDefault();

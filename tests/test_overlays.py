@@ -202,6 +202,7 @@ async def test_mask_edits_persist_for_each_account_and_prediction(tmp_path: Path
             ).status_code == 400
         response = await client.put(url, params=params, json=edit, headers=headers)
         assert response.status_code == 200, response.text
+        assert response.headers["x-patchkit-mask-owner"] != reviewer["id"]
         previous = response.json()
         retry = await client.put(url, params=params, json=edit, headers=headers)
         assert retry.json() == previous
@@ -221,7 +222,9 @@ async def test_mask_edits_persist_for_each_account_and_prediction(tmp_path: Path
         assert (await client.get(url, params=params)).status_code == 404
         [shared] = app.state.file_access.refresh_groups()
         auth_store.review_user(reviewer["id"], group_ids=[shared["id"]])
-        assert (await client.get(url, params=params)).json() == blank
+        response = await client.get(url, params=params)
+        assert response.headers["x-patchkit-mask-owner"] == reviewer["id"]
+        assert response.json() == blank
 
     app = make_app()
     async with (
