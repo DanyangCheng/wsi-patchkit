@@ -75,6 +75,122 @@ async def wait_job(client, job):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("target_mpp", [0, 0.5])
+async def test_crop_exports_submitted_mask_edit_history(tmp_path, target_mpp):
+    slide, overlay = sources(tmp_path)
+    output = tmp_path / "crops"
+    app = create_app(
+        {"case": slide},
+        overlays={"case": {"prediction": overlay}},
+        crop_output_dir=output,
+        upload_dir=tmp_path / "uploads",
+    )
+    polygon = {
+        "id": "1" * 32,
+        "type": "polygon",
+        "class_id": 0,
+        "points": [[0, 0], [4, 0], [4, 4], [0, 4]],
+    }
+    erase = {
+        "id": "2" * 32,
+        "type": "brush_stroke",
+        "class_id": 300,
+        "mode": "erase",
+        "radius_px": 1,
+        "points": [[0.5, 2.5], [5.5, 2.5]],
+    }
+    paint = {
+        **erase,
+        "id": "3" * 32,
+        "mode": "paint",
+        "class_id": 0,
+        "points": [[4.5, 2.5]],
+    }
+    restore = {
+        **erase,
+        "id": "4" * 32,
+        "mode": "restore_prediction",
+        "points": [[2.5, 2.5]],
+    }
+    removed = {
+        **polygon,
+        "id": "5" * 32,
+        "class_id": 300,
+        "points": [[6, 6], [8, 6], [8, 8], [6, 8]],
+    }
+    delete = {"id": "6" * 32, "type": "delete_polygon", "polygon_id": removed["id"]}
+    undone = {**erase, "id": "7" * 32, "radius_px": 512}
+    mask_path = tmp_path / "mask.tif"
+    original_prediction = mask_path.read_bytes()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client,
+    ):
+        saved = await client.put(
+            "/api/slides/case/overlays/prediction/mask-edits",
+            params={"revision": overlay.cache_token},
+            json={
+                "version": None,
+                "schema_version": 1,
+                "cursor": 7,
+                "operations": [
+                    polygon,
+                    erase,
+                    {**polygon, "class_id": 300},
+                    paint,
+                    restore,
+                    removed,
+                    delete,
+                    undone,
+                ],
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        edit_version = saved.json()["version"]
+        crop = {"x": 0, "y": 0, "width": 8, "height": 8, "target_mpp": target_mpp}
+        for filename, extra in (
+            ("edited.png", {}),
+            ("filtered.png", {"overlay_class_ids": {"prediction": [0]}}),
+        ):
+            response = await client.post(
+                "/api/slides/case/crops", json={**crop, **extra, "filename": filename}
+            )
+            assert response.status_code == 202, response.text
+            job = await wait_job(client, response.json())
+            assert job["status"] == "completed", job
+            bundle = output / (filename + ".labels")
+            metadata = json.loads((bundle / "metadata.json").read_text())
+            assert metadata["overlays"][0]["mask_edit_version"] == edit_version
+            with Image.open(bundle / "layer-0/mask.png") as image:
+                indices = np.array(image)
+            with Image.open(bundle / "layer-0/coverage.png") as image:
+                coverage = np.array(image)
+            if not extra:
+                edited_indices, edited_coverage = indices, coverage
+            else:
+                expected = edited_coverage & (edited_indices == 0)
+                np.testing.assert_array_equal(coverage, expected)
+                assert not np.any(indices)
+
+    # Check paint outside coverage, erase, restore, class zero, and unaffected
+    # prediction on both the native and resampled grids.
+    pixels = (
+        [(0, 0), (2, 0), (2, 2), (2, 4), (4, 2), (7, 7)]
+        if not target_mpp
+        else [(0, 0), (1, 0), (1, 1), (1, 2), (2, 1), (3, 3)]
+    )
+    assert [(edited_indices[p], edited_coverage[p]) for p in pixels] == [
+        (300, 1), (0, 0), (0, 1), (0, 1), (300, 1), (0, 0)
+    ]
+    if not target_mpp:
+        assert (edited_indices[2, 1], edited_coverage[2, 1]) == (0, 0)
+    assert mask_path.read_bytes() == original_prediction
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("target_mpp,size", [(0, 8), (0.5, 4)])
 async def test_jpeg_crop_saves_aligned_png_masks_and_exports(tmp_path, target_mpp, size):
     slide, overlay = sources(tmp_path)

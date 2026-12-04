@@ -32,6 +32,10 @@ if TYPE_CHECKING:
 RGBA = tuple[int, int, int, int]
 
 
+def pixel_centres(start: float, extent: float, count: int) -> NDArray[np.float64]:
+    return start + (np.arange(count, dtype=np.float64) + 0.5) * extent / count
+
+
 def _single_channel_tiff(path: Path) -> tuple[Size, np.dtype]:
     """Inspect the first TIFF series without decoding its pixels."""
     with tifffile.TiffFile(path) as tif:
@@ -616,15 +620,8 @@ class OverlayRenderer:
             raise ValueError("invalid mask output size")
         x, y, width, height = region
         output_width, output_height = output_size
-        x_centres = (
-            x + (np.arange(output_width, dtype=np.float64) + 0.5) * width / output_width
-        ) * slide_mpp[0]
-        y_centres = (
-            y
-            + (np.arange(output_height, dtype=np.float64) + 0.5)
-            * height
-            / output_height
-        ) * slide_mpp[1]
+        x_centres = pixel_centres(x, width, output_width) * slide_mpp[0]
+        y_centres = pixel_centres(y, height, output_height) * slide_mpp[1]
         from .heatmaps import HeatmapOverlay
 
         heatmap = isinstance(overlay, HeatmapOverlay)

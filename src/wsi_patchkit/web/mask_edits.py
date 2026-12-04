@@ -1,18 +1,24 @@
-"""Validation for revision-bound, level-0 mask edit histories."""
+"""Validate and rasterize revision-bound, level-0 mask edit histories."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
+from itertools import pairwise
 
+import numpy as np
 from fastapi import HTTPException, Request
 
-from .overlays import IndexedOverlay
+from .overlays import IndexedOverlay, pixel_centres
 
 _BODY_LIMIT = 4 * 1024 * 1024
 _EDIT_ID = re.compile(r"[0-9a-f]{32}")
 _VERSION = re.compile(r"[0-9a-f]{64}")
+
+
+def mask_edit_key(slide_id: str, overlay_id: str, revision: str) -> str:
+    return json.dumps([slide_id, overlay_id, revision])
 
 
 async def read_mask_edit(request: Request) -> dict:
@@ -107,3 +113,96 @@ def validate_mask_edit(
     canonical = json.dumps(edit, sort_keys=True, separators=(",", ":"))
     edit["version"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return version, edit
+
+
+def _paint_polygon(indices, coverage, x, y, operation):
+    points = np.asarray(operation["points"], dtype=np.float64)
+    if points[:, 0].min() > x[-1] or points[:, 0].max() <= x[0]:
+        return
+    ends = np.roll(points, -1, axis=0)
+    nonhorizontal = points[:, 1] != ends[:, 1]
+    ax, ay = points[nonhorizontal].T
+    bx, by = ends[nonhorizontal].T
+    dx, dy = bx - ax, by - ay
+    first, last = y.searchsorted([points[:, 1].min(), points[:, 1].max()])
+    # Crossing pairs implement the same even-odd fill as the editor's polygons.
+    for row in range(first, last):
+        height = y[row]
+        crosses = (ay > height) != (by > height)
+        fractions = (height - ay[crosses]) / dy[crosses]
+        intersections = ax[crosses] + fractions * dx[crosses]
+        columns = x.searchsorted(np.sort(intersections))
+        for left, right in zip(columns[::2], columns[1::2], strict=True):
+            indices[row, left:right] = operation["class_id"]
+            coverage[row, left:right] = True
+
+
+def _brush_pixels(x, y, points, radius):
+    # The union of round-ended segments also produces the round joins between them.
+    segments = pairwise(points) if len(points) > 1 else [(points[0], points[0])]
+    for (ax, ay), (bx, by) in segments:
+        left = x.searchsorted(min(ax, bx) - radius)
+        right = x.searchsorted(max(ax, bx) + radius, side="right")
+        top = y.searchsorted(min(ay, by) - radius)
+        bottom = y.searchsorted(max(ay, by) + radius, side="right")
+        if left == right or top == bottom:
+            continue
+        dx, dy = bx - ax, by - ay
+        length_squared = dx * dx + dy * dy
+        x_offset = x[None, left:right] - ax
+        # Bound temporary distance arrays even for long segments across a large crop.
+        batch_rows = max(1, 262_144 // (right - left))
+        for first in range(top, bottom, batch_rows):
+            last = min(first + batch_rows, bottom)
+            y_offset = y[first:last, None] - ay
+            if length_squared:
+                fraction = np.clip(
+                    (x_offset * dx + y_offset * dy) / length_squared, 0, 1
+                )
+                distance = (x_offset - fraction * dx) ** 2 + (
+                    y_offset - fraction * dy
+                ) ** 2
+            else:
+                distance = x_offset**2 + y_offset**2
+            yield (slice(first, last), slice(left, right)), distance <= radius**2
+
+
+def apply_mask_edit(indices, coverage, region, edit):
+    """Replay the saved cursor on the crop's level-0 output pixel centres."""
+    operations = {}
+    for operation in edit["operations"][: edit["cursor"]]:
+        if operation["type"] == "delete_polygon":
+            del operations[operation["polygon_id"]]
+        else:
+            # Replacing a polygon retains its original position in draw order.
+            operations[operation["id"]] = operation
+    if not operations:
+        return indices, coverage
+
+    height, width = indices.shape
+    x = pixel_centres(region[0], region[2], width)
+    y = pixel_centres(region[1], region[3], height)
+    prediction, prediction_coverage = indices, coverage
+    if any(op.get("mode") == "restore_prediction" for op in operations.values()):
+        indices, coverage = indices.copy(), coverage.copy()
+    for operation in operations.values():
+        if operation["type"] == "polygon":
+            _paint_polygon(indices, coverage, x, y, operation)
+            continue
+        class_id, mode = operation["class_id"], operation["mode"]
+        for region_slice, painted in _brush_pixels(
+            x, y, operation["points"], operation["radius_px"]
+        ):
+            values = indices[region_slice]
+            valid = coverage[region_slice]
+            if mode == "restore_prediction":
+                values[painted] = prediction[region_slice][painted]
+                valid[painted] = prediction_coverage[region_slice][painted]
+            elif mode == "erase":
+                erased = painted & valid & (values == class_id)
+                values[erased] = 0
+                valid[erased] = False
+            else:
+                values[painted] = class_id
+                valid[painted] = True
+    return indices, coverage

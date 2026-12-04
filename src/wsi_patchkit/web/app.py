@@ -51,7 +51,7 @@ from .crops import CropJobQueue, crop_output
 from .detections import DetectionOverlay, bounds
 from .exporters import CropBundle, ExporterRegistry
 from .heatmaps import HeatmapOverlay, HeatmapStyle
-from .mask_edits import read_mask_edit, validate_mask_edit
+from .mask_edits import mask_edit_key, read_mask_edit, validate_mask_edit
 from .overlay_reload import OverlayDirectoryScanner
 from .overlays import RGBA, IndexedOverlay, OverlayRegistry, OverlayRenderer
 from .personal_store import PersonalStore
@@ -1227,7 +1227,7 @@ def create_app(
     ) -> JSONResponse:
         """Return the current account's history for the given prediction revision."""
         editable_overlay(slide_id, overlay_id, revision)
-        key = json.dumps([slide_id, overlay_id, revision])
+        key = mask_edit_key(slide_id, overlay_id, revision)
         owner = mask_edit_owner(request)
         edit = await asyncio.to_thread(
             personal_store.get, owner, "mask_edit", key
@@ -1255,7 +1255,7 @@ def create_app(
             version, edit = validate_mask_edit(payload, overlay, metadata.dimensions)
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
-        key = json.dumps([slide_id, overlay_id, revision])
+        key = mask_edit_key(slide_id, overlay_id, revision)
         owner = mask_edit_owner(request)
         saved = await asyncio.to_thread(
             personal_store.save_mask_edit, owner, key, version, edit
@@ -1302,6 +1302,18 @@ def create_app(
             overlay_workers, request, overlay.query, box, after, limit
         )
         return JSONResponse(result, headers={"Cache-Control": cache_control})
+
+    def crop_mask_edits(
+        owner: str, slide_id: str, overlays: Sequence[IndexedOverlay]
+    ) -> dict[str, tuple[str, dict]]:
+        edits = {}
+        for overlay in overlays:
+            revision = overlay.cache_token
+            key = mask_edit_key(slide_id, overlay.overlay_id, revision)
+            edit = personal_store.get(owner, "mask_edit", key)
+            if edit is not None:
+                edits[overlay.overlay_id] = (revision, edit)
+        return edits
 
     @app.post("/api/slides/{slide_id}/crops", name="save_crop")
     async def save_slide_crop(
@@ -1388,6 +1400,13 @@ def create_app(
             )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
+        mask_edits = (
+            await metadata_workers.run(
+                crop_mask_edits, mask_edit_owner(request), slide_id, selected_overlays
+            )
+            if selected_overlays
+            else {}
+        )
         try:
             job = crop_jobs.submit(
                 slide_id=slide_id,
@@ -1400,6 +1419,7 @@ def create_app(
                 target_mpp=target_mpp,
                 overlays=tuple(selected_overlays),
                 overlay_class_ids=overlay_class_ids,
+                mask_edits=mask_edits,
                 provenance={
                     "source_mpp": metadata.mpp,
                     "output_mpp": [target_mpp, target_mpp]

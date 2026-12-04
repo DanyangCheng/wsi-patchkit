@@ -21,6 +21,7 @@ from PIL import Image
 
 from ..tiles import ImageFormat, TileRenderer
 from ..types import SlideMetadata
+from .mask_edits import apply_mask_edit
 from .overlays import IndexedOverlay, OverlayRenderer
 from .personal_store import PersonalStore
 from .registry import SlideSource
@@ -71,6 +72,7 @@ class _CropJob:
     target_mpp: float | None = None
     overlays: tuple[IndexedOverlay, ...] = ()
     overlay_class_ids: dict[str, list[int]] | None = None
+    mask_edits: dict[str, tuple[str, dict]] | None = None
 
     def public(self) -> dict[str, object]:
         x, y, width, height = self.region
@@ -188,6 +190,7 @@ class CropJobQueue:
         target_mpp: float | None = None,
         overlays: tuple[IndexedOverlay, ...] = (),
         overlay_class_ids: dict[str, list[int]] | None = None,
+        mask_edits: dict[str, tuple[str, dict]] | None = None,
     ) -> dict[str, object]:
         job = _CropJob(
             uuid.uuid4().hex,
@@ -202,6 +205,7 @@ class CropJobQueue:
             target_mpp=target_mpp,
             overlays=overlays,
             overlay_class_ids=overlay_class_ids,
+            mask_edits=mask_edits,
         )
         with self._lock:
             if self._closed:
@@ -418,11 +422,18 @@ class CropJobQueue:
                     raise RuntimeError("mask renderer is unavailable")
                 overlay.validate_slide(metadata)
                 revision = overlay.cache_token
+                saved = (job.mask_edits or {}).get(overlay.overlay_id)
+                if saved is not None and saved[0] != revision:
+                    raise ValueError("overlay changed after crop was queued")
                 indices, coverage = self._overlay_renderer.sample_region(
                     overlay, metadata.mpp, base_region, size
                 )
                 if overlay.cache_token != revision:
                     raise ValueError("overlay changed during crop")
+                if saved is not None:
+                    indices, coverage = apply_mask_edit(
+                        indices, coverage, base_region, saved[1]
+                    )
                 selected_ids = (job.overlay_class_ids or {}).get(overlay.overlay_id)
                 if selected_ids is not None:
                     coverage = coverage & np.isin(indices, selected_ids)
@@ -439,6 +450,7 @@ class CropJobQueue:
                         "mask": f"layer-{index}/mask.png",
                         "coverage": f"layer-{index}/coverage.png",
                         "selected_class_ids": selected_ids,
+                        **({"mask_edit_version": saved[1]["version"]} if saved else {}),
                         "coverage_values": {
                             "0": "unpredicted_or_unselected"
                             if selected_ids is not None
