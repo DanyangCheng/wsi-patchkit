@@ -220,6 +220,15 @@ class PersonalStore:
             current = self.get(owner, "mask_edit", key)
             return current is not None and current["version"] == edit["version"]
 
+    def mask_edit_version(self, owner: str, key: str) -> str | None:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT json_extract(data, '$.version') FROM personal_records "
+                "WHERE owner=? AND kind='mask_edit' AND key=?",
+                (owner, key),
+            ).fetchone()
+        return row[0] if row else None
+
     def list(self, owner: str, kind: str) -> list[dict]:
         with self.lock:
             rows = self.db.execute(

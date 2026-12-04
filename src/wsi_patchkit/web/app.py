@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
+from functools import lru_cache
 from io import BytesIO
 from itertools import islice
 from pathlib import Path
@@ -176,8 +177,7 @@ def _public_metadata(
     slide_id: str,
     metadata: SlideMetadata,
     *,
-    overlays: Mapping[str, IndexedOverlay | HeatmapOverlay | DetectionOverlay]
-    | None = None,
+    overlays: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     return {
         "id": slide_id,
@@ -195,9 +195,7 @@ def _public_metadata(
             }
             for level in metadata.levels
         ],
-        "overlays": [
-            overlay.public_metadata() for overlay in (overlays or {}).values()
-        ],
+        "overlays": overlays or [],
     }
 
 
@@ -1193,19 +1191,29 @@ def create_app(
         _, metadata = await _run_while_connected(
             metadata_workers, request, metadata_for, slide_id
         )
-        return _public_metadata(
-            slide_id,
-            metadata,
-            overlays=overlay_registry.for_slide(slide_id),
+        overlays = await metadata_workers.run(
+            overlay_metadata, slide_id, mask_edit_owner(request)
         )
+        return _public_metadata(slide_id, metadata, overlays=overlays)
+
+    def overlay_metadata(slide_id: str, owner: str) -> list[dict[str, object]]:
+        records = []
+        for overlay in overlay_registry.for_slide(slide_id).values():
+            record = overlay.public_metadata()
+            if isinstance(overlay, IndexedOverlay):
+                key = mask_edit_key(slide_id, overlay.overlay_id, record["revision"])
+                version = personal_store.mask_edit_version(owner, key)
+                if version is not None:
+                    record["mask_edit_version"] = version
+            records.append(record)
+        return records
 
     @app.get("/api/slides/{slide_id}/overlays", name="list_overlays")
-    async def list_overlays(slide_id: str) -> list[dict[str, object]]:
+    async def list_overlays(slide_id: str, request: Request) -> list[dict[str, object]]:
         source_for(slide_id)
-        return [
-            overlay.public_metadata()
-            for overlay in overlay_registry.for_slide(slide_id).values()
-        ]
+        return await metadata_workers.run(
+            overlay_metadata, slide_id, mask_edit_owner(request)
+        )
 
     def editable_overlay(
         slide_id: str, overlay_id: str, revision: str
@@ -1220,6 +1228,29 @@ def create_app(
     def mask_edit_owner(request: Request) -> str:
         user = getattr(request.state, "user", None)
         return user["id"] if user is not None else "local"
+
+    @lru_cache(maxsize=4)
+    def preview_mask_edit(
+        owner: str, slide_id: str, overlay_id: str, revision: str, version: str
+    ) -> dict:
+        key = mask_edit_key(slide_id, overlay_id, revision)
+        edit = personal_store.get(owner, "mask_edit", key)
+        if edit is None or edit["version"] != version:
+            raise HTTPException(404, "unknown mask edit version")
+        return edit
+
+    async def edited_overlay(
+        request: Request, slide_id: str, overlay_id: str, revision: str, version: str
+    ) -> dict:
+        editable_overlay(slide_id, overlay_id, revision)
+        return await metadata_workers.run(
+            preview_mask_edit,
+            mask_edit_owner(request),
+            slide_id,
+            overlay_id,
+            revision,
+            version,
+        )
 
     @app.get("/api/slides/{slide_id}/overlays/{overlay_id}/mask-edits")
     async def get_mask_edit(
@@ -1495,6 +1526,11 @@ def create_app(
         )
 
     @app.get(
+        "/iiif/3/{slide_id}/overlays/{overlay_id}/revision/{revision}/edit/"
+        "{edit_version}/style/{style}/info.json",
+        name="edited_overlay_iiif_info",
+    )
+    @app.get(
         "/iiif/3/{slide_id}/overlays/{overlay_id}/revision/{revision}/style/{style}/info.json",
         name="versioned_styled_overlay_iiif_info",
     )
@@ -1512,6 +1548,7 @@ def create_app(
         request: Request,
         style: str | None = None,
         revision: str | None = None,
+        edit_version: str | None = None,
     ) -> JSONResponse:
         overlay = overlay_for(slide_id, overlay_id)
         if isinstance(overlay, DetectionOverlay):
@@ -1520,6 +1557,8 @@ def create_app(
             )
         if revision is not None and revision != overlay.cache_token:
             raise HTTPException(status_code=404, detail="unknown overlay revision")
+        if edit_version is not None and revision is not None:
+            await edited_overlay(request, slide_id, overlay_id, revision, edit_version)
         _overlay_palette(overlay, style)
         _, metadata = await _run_while_connected(
             metadata_workers, request, metadata_for, slide_id
@@ -1552,12 +1591,21 @@ def create_app(
                 "extraFeatures": ["regionByPx", "sizeByW", "sizeByWh"],
             },
             headers={
-                "Cache-Control": "private, no-cache"
-                if revision is None and overlay._loaded_cache_token is not None
-                else cache_control
+                "Cache-Control": "no-store"
+                if edit_version is not None
+                else (
+                    "private, no-cache"
+                    if revision is None and overlay._loaded_cache_token is not None
+                    else cache_control
+                )
             },
         )
 
+    @app.get(
+        "/iiif/3/{slide_id}/overlays/{overlay_id}/revision/{revision}/edit/"
+        "{edit_version}/style/{style}/{region}/{size}/{rotation}/{quality}.{image_format}",
+        name="edited_overlay_iiif_image",
+    )
     @app.get(
         "/iiif/3/{slide_id}/overlays/{overlay_id}/revision/{revision}/style/{style}/{region}/{size}/"
         "{rotation}/{quality}.{image_format}",
@@ -1584,6 +1632,7 @@ def create_app(
         request: Request,
         style: str | None = None,
         revision: str | None = None,
+        edit_version: str | None = None,
     ) -> Response:
         if rotation != "0" or quality != "default" or image_format != "png":
             raise HTTPException(
@@ -1598,6 +1647,11 @@ def create_app(
                 status_code=400, detail="detections use the local points API"
             )
         palette = _overlay_palette(overlay, style)
+        edit = (
+            await edited_overlay(request, slide_id, overlay_id, revision, edit_version)
+            if edit_version is not None and revision is not None
+            else None
+        )
         _, metadata = await _run_while_connected(
             metadata_workers, request, metadata_for, slide_id
         )
@@ -1623,6 +1677,7 @@ def create_app(
                 parsed_region,
                 output_size,
                 palette,
+                mask_edit=edit,
             )
         except (OSError, RuntimeError, ValueError) as error:
             _LOGGER.exception(
@@ -1638,6 +1693,8 @@ def create_app(
             else cache_control,
             "ETag": encoded.etag,
         }
+        if edit is not None:
+            headers["Cache-Control"] = "no-store"
         if request.headers.get("if-none-match") == encoded.etag:
             return Response(status_code=304, headers=headers)
         return Response(encoded.content, media_type=encoded.media_type, headers=headers)

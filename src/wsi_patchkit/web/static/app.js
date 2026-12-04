@@ -54,6 +54,7 @@
   let overlayControls = new Map();
   let annotationEditor = null;
   let previewOverlayId = null;
+  let overlayRefreshSequence = 0;
   const detectionItems = new Map();
   let detectionTimer = null;
 
@@ -296,11 +297,12 @@
       c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
   }
 
-  function overlayTileSource(slideId, overlayId, revision, style) {
+  function overlayTileSource(slideId, overlayId, revision, style, editVersion) {
+    const editPath = editVersion ? `edit/${encodeURIComponent(editVersion)}/` : "";
     return (
       `/iiif/3/${encodeURIComponent(slideId)}/overlays/` +
       `${encodeURIComponent(overlayId)}/revision/${encodeURIComponent(revision)}/` +
-      `style/${style}/info.json`
+      `${editPath}style/${style}/info.json`
     );
   }
 
@@ -313,18 +315,20 @@
 
   function loadOverlay(record, opacity, style) {
     const existing = overlayItems.get(record.id);
-    if (existing && existing.revision === record.revision && existing.style === style) {
+    const editVersion = record.mask_edit_version;
+    if (existing && existing.revision === record.revision
+      && existing.style === style && existing.editVersion === editVersion) {
       setOverlayOpacity(record.id, opacity);
       return;
     }
     const slideId = currentSlide?.id;
     if (!slideId) return;
     if (existing?.item) viewer.world.removeItem(existing.item);
-    const entry = { revision: record.revision, style, opacity, item: null };
+    const entry = { revision: record.revision, editVersion, style, opacity, item: null };
     overlayItems.set(record.id, entry);
     viewer.addTiledImage({
-      tileSource: overlayTileSource(slideId, record.id, record.revision, style),
-      opacity,
+      tileSource: overlayTileSource(slideId, record.id, record.revision, style, editVersion),
+      opacity: previewOverlayId === record.id ? 0 : opacity,
       index: viewer.world.getItemCount(),
       success: (event) => {
         if (currentSlide?.id !== slideId || overlayItems.get(record.id) !== entry) {
@@ -342,18 +346,46 @@
     });
   }
 
+  function sameOverlayDefinition(first, second) {
+    return Boolean(first && second
+      && JSON.stringify({...first, mask_edit_version: undefined})
+        === JSON.stringify({...second, mask_edit_version: undefined}));
+  }
+
+  function setMaskEditVersion(record, version) {
+    if (version) record.mask_edit_version = version;
+    else delete record.mask_edit_version;
+  }
+
+  function displaySavedMask(controls, version) {
+    if (overlayControls.get(controls.record.id) !== controls
+      || (controls.record.mask_edit_version ?? null) === version) return;
+    overlayRefreshSequence++;
+    setMaskEditVersion(controls.record, version);
+    const record = currentSlide?.overlays.find(({id}) => id === controls.record.id);
+    if (record) setMaskEditVersion(record, version);
+    controls.updateOverlay();
+  }
+
+  function replaceMaskPreview(controls, replace) {
+    const id = controls.record.id;
+    previewOverlayId = replace ? id : null;
+    setOverlayOpacity(id, controls.checkbox.checked ? Number(controls.opacity.value) : 0);
+    if (!replace && controls.checkbox.checked) controls.updateOverlay();
+  }
+
   function populateOverlayControls() {
     const previous = overlayControls;
     overlayControls = new Map();
     const overlays = currentSlide?.overlays || [];
     const records = new Map(overlays.map(record => [record.id, record]));
     const editing = annotationEditor?.active();
-    if (editing && JSON.stringify(records.get(editing.record.id)) !== JSON.stringify(editing.record)) {
+    if (editing && !sameOverlayDefinition(records.get(editing.record.id), editing.record)) {
       annotationEditor.close();
     }
     for (const [id, controls] of previous) {
       const record = records.get(id);
-      if (record && JSON.stringify(record) === JSON.stringify(controls.record)) continue;
+      if (sameOverlayDefinition(record, controls.record)) continue;
       const tile = overlayItems.get(id)?.item;
       if (tile) viewer.world.removeItem(tile);
       overlayItems.delete(id);
@@ -364,7 +396,8 @@
     }
     const rows = overlays.map((record) => {
       const old = previous.get(record.id);
-      if (old && JSON.stringify(record) === JSON.stringify(old.record)) {
+      if (sameOverlayDefinition(old?.record, record)) {
+        setMaskEditVersion(old.record, record.mask_edit_version);
         overlayControls.set(record.id, old);
         return old.row;
       }
@@ -429,7 +462,7 @@
           if (entry) drawDetections(entry);
           return;
         }
-        if (checkbox.checked && previewOverlayId !== record.id) loadOverlay(record, Number(opacity.value), styleValue());
+        if (checkbox.checked) loadOverlay(record, Number(opacity.value), styleValue());
       };
       const controls = {record, row, checkbox, opacity, classSettings, heatmapDisplay, updateOverlay};
       overlayControls.set(record.id, controls);
@@ -665,11 +698,13 @@
   async function refreshOverlays() {
     const slide = currentSlide;
     if (!slide) return;
+    const sequence = ++overlayRefreshSequence;
     const id = encodeURIComponent(slide.id);
     const response = await fetch(`/api/slides/${id}/overlays`, { cache: "no-store" });
-    if (!response.ok || currentSlide !== slide) return;
+    if (!response.ok || currentSlide !== slide || sequence !== overlayRefreshSequence) return;
     const overlays = await response.json();
-    if (currentSlide !== slide || JSON.stringify(overlays) === JSON.stringify(slide.overlays || [])) return;
+    if (currentSlide !== slide || sequence !== overlayRefreshSequence
+      || JSON.stringify(overlays) === JSON.stringify(slide.overlays || [])) return;
     slide.overlays = overlays;
     populateOverlayControls();
     if (currentItem()) displayOverlays();
@@ -1484,16 +1519,12 @@
 
     annotationEditor = window.patchkitAnnotations.createEditor({
       viewer, currentItem, currentSlide: () => currentSlide,
-      onReplace(controls, replace) {
-        const id = controls.record.id;
-        previewOverlayId = replace ? id : null;
-        setOverlayOpacity(id, controls.checkbox.checked ? Number(controls.opacity.value) : 0);
-        if (!replace && controls.checkbox.checked) controls.updateOverlay();
-      },
+      onReplace: replaceMaskPreview,
       onActive(active) {
         if (active && cropActive) setCropActive(false);
         updateAnnotationAvailability(active);
       },
+      onSaved: displaySavedMask,
     });
 
     window.patchkitCrop = {

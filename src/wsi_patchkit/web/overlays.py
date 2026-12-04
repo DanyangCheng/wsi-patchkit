@@ -527,6 +527,8 @@ class OverlayRenderer:
         region: tuple[int, int, int, int],
         output_size: tuple[int, int],
         palette_override: Mapping[int, RGBA] | HeatmapStyle | None = None,
+        *,
+        mask_edit: dict | None = None,
     ) -> EncodedImage:
         overlay.validate_slide(slide_metadata)
         if slide_metadata.mpp is None:  # narrowed by validate_slide
@@ -541,6 +543,7 @@ class OverlayRenderer:
             raise ValueError("requested output exceeds max_output_pixels")
         key = (
             self._fingerprint(overlay),
+            mask_edit["version"] if mask_edit is not None else None,
             (
                 tuple(sorted(palette_override.items()))
                 if isinstance(palette_override, Mapping)
@@ -561,6 +564,7 @@ class OverlayRenderer:
             (x, y, width, height),
             (output_width, output_height),
             palette_override,
+            mask_edit,
         )
         buffer = BytesIO()
         Image.fromarray(rgba, "RGBA").save(buffer, format="PNG", compress_level=1)
@@ -587,6 +591,7 @@ class OverlayRenderer:
         region: tuple[int, int, int, int],
         output_size: tuple[int, int],
         palette_override: Mapping[int, RGBA] | HeatmapStyle | None = None,
+        mask_edit: dict | None = None,
     ) -> NDArray[np.uint8]:
         from .heatmaps import HeatmapOverlay
 
@@ -596,6 +601,10 @@ class OverlayRenderer:
             result = style.colorize(indices)
             result[~coverage, 3] = 0
             return result
+        if mask_edit is not None:
+            from .mask_edits import apply_mask_edit
+
+            indices, coverage = apply_mask_edit(indices, coverage, region, mask_edit)
         palette = np.zeros(
             (max(item.id for item in overlay.classes) + 1, 4), dtype=np.uint8
         )

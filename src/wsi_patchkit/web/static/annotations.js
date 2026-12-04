@@ -198,7 +198,7 @@
     return inside;
   }
 
-  function createEditor({viewer, currentItem, currentSlide, onReplace, onActive}) {
+  function createEditor({viewer, currentItem, currentSlide, onReplace, onActive, onSaved = () => {}}) {
     const panel = byId("annotation-panel");
     const toggle = byId("annotation-toggle");
     const collapse = byId("annotation-collapse");
@@ -418,6 +418,7 @@
       try {
         const remote = await requestMaskEdit(url, owner);
         if (run !== sequence) return;
+        onSaved(layer, remote.version);
         if (!dirty || sameHistory(draft, remote.draft)) {
           useDraft(remote);
           cacheDraft(destination, remote);
@@ -437,11 +438,13 @@
     async function syncDraft(message, action) {
       const run = sequence;
       const destination = key;
+      const submittedLayer = layer;
       syncing = message;
       notice = "";
       updateControls();
       const task = action(url, owner).then((snapshot) => {
         cacheDraft(destination, snapshot);
+        onSaved(submittedLayer, snapshot.version);
         return snapshot;
       });
       pendingSyncs.set(destination, task);
@@ -849,7 +852,7 @@
 
       const ready = visible.length > 0 && visible.every((tile) => tile.prediction);
       if (ready) hasComposite = true;
-      if (!operations.length) {
+      if (!operations.length && !layer.record.mask_edit_version) {
         setReplacement(false);
         return;
       }
@@ -876,7 +879,7 @@
         }
         context.globalAlpha = 1;
       }
-      if (!hasComposite) {
+      if (!hasComposite && !layer.record.mask_edit_version) {
         context.save();
         context.beginPath();
         context.rect(0, 0, slide.width, slide.height);

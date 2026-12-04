@@ -72,7 +72,8 @@ source = source.replace('window.addEventListener("DOMContentLoaded", initialize)
   globalThis.testAPI = {
     setup(v,s) { viewer=v; currentSlide=s; populateOverlayControls(); },
     controls: () => overlayControls, maskSelection: cropMaskSelection,
-    entries: detectionItems, drawDetections, updateDetections, fetchDetections, clearDetections, refreshOverlays
+    entries: detectionItems, drawDetections, updateDetections, fetchDetections, clearDetections,
+    refreshOverlays, displayOverlays, displaySavedMask, replaceMaskPreview
   };
 `);
 vm.runInContext(source, sandbox);
@@ -179,6 +180,17 @@ const api = sandbox.testAPI;
   fetchImpl = async () => ({ok: true, json: async () => []});
   await api.refreshOverlays();
   assert.equal(removedTiles.at(-1), tiles.at(-1), 'deleted raster is removed from viewer');
+  api.setup(viewer, {...slide, overlays: [{...prediction, mask_edit_version: 'saved-on-load'}]});
+  api.displayOverlays();
+  assert.match(tiles.at(-1).tileSource, /edit\/saved-on-load\/style\//);
+  const edited = api.controls().get('prediction');
+  api.replaceMaskPreview(edited, true);
+  api.displaySavedMask(edited, 'newly-submitted');
+  assert.match(tiles.at(-1).tileSource, /edit\/newly-submitted\/style\//);
+  assert.equal(tiles.at(-1).opacity, 0, 'local canvas temporarily replaces the saved image');
+  api.replaceMaskPreview(edited, false);
+  assert.match(tiles.at(-1).tileSource, /edit\/newly-submitted\/style\//);
+  assert.equal(tiles.at(-1).opacity, 0.7, 'closing the editor reveals the new saved image');
   api.setup(viewer, {...slide, overlays: []});
   masks.checked = true;
   assert.deepEqual(plain(api.maskSelection()), {overlay_ids: [], overlay_class_ids: {}}, 'switching slides clears previous controls');

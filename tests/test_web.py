@@ -530,8 +530,8 @@ async def test_viewer_serves_metadata_tiles_and_frontend(tmp_path: Path) -> None
     assert index.status_code == 200
     assert "WSI PatchKit Viewer" in index.text
     assert "/static/styles.css?v=19" in index.text
-    assert "/static/app.js?v=29" in index.text
-    assert "/static/annotations.js?v=10" in index.text
+    assert "/static/app.js?v=30" in index.text
+    assert "/static/annotations.js?v=11" in index.text
     assert 'data-annotation-tool="erase"' in index.text
     assert "/static/annotations.css?v=8" in index.text
     assert annotations.status_code == annotation_styles.status_code == 200

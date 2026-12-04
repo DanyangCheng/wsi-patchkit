@@ -204,6 +204,29 @@ async def test_mask_edits_persist_for_each_account_and_prediction(tmp_path: Path
         assert response.status_code == 200, response.text
         assert response.headers["x-patchkit-mask-owner"] != reviewer["id"]
         previous = response.json()
+        revision = params["revision"]
+        version = previous["version"]
+        base = f"/iiif/3/case-001/overlays/prediction/revision/{revision}"
+        style = "00000000ff0000a000ff00c8"
+        edited_url = f"{base}/edit/{version}/style/{style}"
+        region = "1,1,1,1/1,1/0/default.png"
+        overlay_list = "/api/slides/case-001/overlays"
+        for path in ("/api/slides/case-001", overlay_list):
+            data = (await client.get(path)).json()
+            records = data["overlays"] if isinstance(data, dict) else data
+            assert records[0]["mask_edit_version"] == version
+        info = await client.get(f"{edited_url}/info.json")
+        assert info.status_code == 200
+        assert info.json()["id"] == f"http://testserver{edited_url}"
+        tile = await client.get(f"{edited_url}/{region}")
+        assert tile.status_code == 200, tile.text
+        assert tile.headers["cache-control"] == "no-store"
+        with Image.open(BytesIO(tile.content)) as image:
+            assert image.getpixel((0, 0)) == (0, 255, 0, 200)
+        original = await client.get(f"{base}/style/{style}/{region}")
+        assert original.status_code == 200, original.text
+        with Image.open(BytesIO(original.content)) as image:
+            assert image.getpixel((0, 0))[3] == 0
         retry = await client.put(url, params=params, json=edit, headers=headers)
         assert retry.json() == previous
 
@@ -225,6 +248,8 @@ async def test_mask_edits_persist_for_each_account_and_prediction(tmp_path: Path
         response = await client.get(url, params=params)
         assert response.headers["x-patchkit-mask-owner"] == reviewer["id"]
         assert response.json() == blank
+        assert "mask_edit_version" not in (await client.get(overlay_list)).json()[0]
+        assert (await client.get(f"{edited_url}/{region}")).status_code == 404
 
     app = make_app()
     async with (
@@ -237,6 +262,8 @@ async def test_mask_edits_persist_for_each_account_and_prediction(tmp_path: Path
         response = await client.get(url, params=params)
         assert response.headers["cache-control"] == "no-store"
         assert response.json() == saved
+        metadata = (await client.get("/api/slides/case-001")).json()
+        assert metadata["overlays"][0]["mask_edit_version"] == saved["version"]
 
 
 def test_overlay_registry_accepts_an_explicit_manifest_slide_id_alias(
