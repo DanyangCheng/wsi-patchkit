@@ -512,6 +512,7 @@ async def test_viewer_serves_metadata_tiles_and_frontend(tmp_path: Path) -> None
         )
         index = await client.get("/")
         script = await client.get("/static/app.js")
+        analyses_script = await client.get("/static/analyses.js")
         annotations = await client.get("/static/annotations.js")
         annotation_styles = await client.get("/static/annotations.css")
 
@@ -529,12 +530,18 @@ async def test_viewer_serves_metadata_tiles_and_frontend(tmp_path: Path) -> None
     assert cached.status_code == 304
     assert index.status_code == 200
     assert "WSI PatchKit Viewer" in index.text
-    assert "/static/styles.css?v=19" in index.text
-    assert "/static/app.js?v=30" in index.text
+    assert "/static/styles.css?v=20" in index.text
+    assert "/static/app.js?v=31" in index.text
+    assert "/static/analyses.js?v=1" in index.text
     assert "/static/annotations.js?v=11" in index.text
     assert 'data-annotation-tool="erase"' in index.text
-    assert "/static/annotations.css?v=8" in index.text
-    assert annotations.status_code == annotation_styles.status_code == 200
+    assert "/static/annotations.css?v=9" in index.text
+    assert (
+        analyses_script.status_code
+        == annotations.status_code
+        == annotation_styles.status_code
+        == 200
+    )
     toolbar, _, workspace = index.text.partition("</header>")
     assert 'id="overlay-tool"' not in toolbar
     assert 'id="annotation-toggle"' not in toolbar
@@ -553,6 +560,10 @@ async def test_viewer_serves_metadata_tiles_and_frontend(tmp_path: Path) -> None
     assert 'for="annotation-class"' not in strip_controls
     assert status_marker
     assert 'id="overlay-dock-toggle"' in workspace
+    assert 'id="overlay-dock-body"' in workspace
+    assert 'id="analysis-section"' in workspace
+    assert 'id="analysis-list"' in workspace
+    assert 'id="overlay-section"' in workspace
     assert "/static/viewer-crops.js?v=2" in index.text
     assert 'href="/personal"' in index.text
     assert 'href="/crops"' not in index.text

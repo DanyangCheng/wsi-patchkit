@@ -1,5 +1,6 @@
 """Optional browser-based whole-slide image viewer."""
 
+from .analyses import AnalysisRegistry, SlideAnalysis, load_analysis_manifest
 from .app import create_app
 from .crops import CropJobQueue
 from .detections import DetectionOverlay, load_detection_overlay_manifest
@@ -26,6 +27,9 @@ from .registry import SlideRegistry, SlideSource
 from .workers import TileWorkerPool
 
 __all__ = [
+    "AnalysisRegistry",
+    "SlideAnalysis",
+    "load_analysis_manifest",
     "HeatmapOverlay",
     "HeatmapRasterSource",
     "HeatmapStyle",

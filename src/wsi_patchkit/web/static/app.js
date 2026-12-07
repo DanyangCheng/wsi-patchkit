@@ -37,7 +37,12 @@
   const cropOverlaySize = document.querySelector("#crop-overlay-size");
   const overlayPanel = document.querySelector("#overlay-panel");
   const overlayDockToggle = document.querySelector("#overlay-dock-toggle");
+  const overlayDockBody = document.querySelector("#overlay-dock-body");
+  const overlayCount = document.querySelector("#overlay-count");
   const overlayList = document.querySelector("#overlay-list");
+  const analysisSection = document.querySelector("#analysis-section");
+  const analysisCount = document.querySelector("#analysis-count");
+  const analysisList = document.querySelector("#analysis-list");
   const annotationToggle = document.querySelector("#annotation-toggle");
 
   let selectedSlideId = null;
@@ -55,6 +60,12 @@
   let annotationEditor = null;
   let previewOverlayId = null;
   let overlayRefreshSequence = 0;
+  let analysisRefreshSequence = 0;
+  const analysisRenderer = window.patchkitAnalyses?.createRenderer({
+    section: analysisSection,
+    count: analysisCount,
+    list: analysisList,
+  }) || null;
   const detectionItems = new Map();
   let detectionTimer = null;
 
@@ -357,6 +368,16 @@
     else delete record.mask_edit_version;
   }
 
+  function renderAnalyses() {
+    if (!analysisRenderer) return;
+    const edited = new Set(
+      (currentSlide?.overlays || [])
+        .filter((record) => Boolean(record.mask_edit_version))
+        .map((record) => record.id),
+    );
+    analysisRenderer.render(currentSlide?.analyses || [], edited);
+  }
+
   function displaySavedMask(controls, version) {
     if (overlayControls.get(controls.record.id) !== controls
       || (controls.record.mask_edit_version ?? null) === version) return;
@@ -364,6 +385,7 @@
     setMaskEditVersion(controls.record, version);
     const record = currentSlide?.overlays.find(({id}) => id === controls.record.id);
     if (record) setMaskEditVersion(record, version);
+    renderAnalyses();
     controls.updateOverlay();
   }
 
@@ -662,6 +684,8 @@
       rows.push(empty);
     }
     overlayList.replaceChildren(...rows);
+    overlayCount.textContent = overlays.length ? `(${overlays.length})` : "";
+    renderAnalyses();
     updateAnnotationAvailability();
   }
 
@@ -680,8 +704,8 @@
 
   function setLayerDockExpanded(expanded) {
     overlayPanel.classList.toggle("is-collapsed", !expanded);
-    overlayList.hidden = !expanded;
-    const label = expanded ? "收起图层" : "展开图层";
+    overlayDockBody.hidden = !expanded;
+    const label = expanded ? "收起分析与图层" : "展开分析与图层";
     overlayDockToggle.setAttribute("aria-expanded", String(expanded));
     overlayDockToggle.setAttribute("aria-label", label);
     overlayDockToggle.title = label;
@@ -709,6 +733,20 @@
     populateOverlayControls();
     if (currentItem()) displayOverlays();
     notifyCropChange();
+  }
+
+  async function refreshAnalyses() {
+    const slide = currentSlide;
+    if (!slide) return;
+    const sequence = ++analysisRefreshSequence;
+    const id = encodeURIComponent(slide.id);
+    const response = await fetch(`/api/slides/${id}/analyses`, { cache: "no-store" });
+    if (!response.ok || currentSlide !== slide || sequence !== analysisRefreshSequence) return;
+    const analyses = await response.json();
+    if (currentSlide !== slide || sequence !== analysisRefreshSequence
+      || JSON.stringify(analyses) === JSON.stringify(slide.analyses || [])) return;
+    slide.analyses = analyses;
+    renderAnalyses();
   }
 
   function niceScaleLength(targetMicrometres) {
@@ -1417,7 +1455,7 @@
     const record = await fetchSlideSelection(activeId || requested || "", Boolean(activeId));
     if (sequence !== openSequence) return;
     if (activeId && record) {
-      await refreshOverlays();
+      await Promise.all([refreshOverlays(), refreshAnalyses()]);
       return;
     }
     if (activeId) {
@@ -1672,7 +1710,7 @@
       }
     });
     overlayDockToggle.addEventListener("click", () => {
-      setLayerDockExpanded(overlayList.hidden);
+      setLayerDockExpanded(overlayDockBody.hidden);
     });
     cropClose.addEventListener("click", () => setCropActive(false));
     for (const input of [cropX, cropY, cropWidth, cropHeight]) {

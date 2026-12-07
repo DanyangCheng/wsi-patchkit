@@ -56,6 +56,7 @@ async def login(client, **kwargs):
 async def test_all_data_and_schema_routes_require_session(secured):
     for path in (
         "/api/slides",
+        "/api/slides/slide/analyses",
         "/api/slide-selection",
         "/api/slide-catalog",
         "/api/slide-events",
@@ -67,6 +68,7 @@ async def test_all_data_and_schema_routes_require_session(secured):
         "/iiif/3/slide/full/max/0/default.jpg",
         "/docs",
         "/openapi.json",
+        "/static/analyses.js",
         "/static/app.js",
         "/api/auth/session",
     ):

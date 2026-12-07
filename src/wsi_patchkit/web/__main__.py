@@ -335,7 +335,10 @@ def main() -> None:
         default=[],
         type=Path,
         metavar="MANIFEST.json",
-        help="register and watch an indexed, heatmap or detection manifest; repeatable",
+        help=(
+            "register and watch an indexed, heatmap, detection, or analysis "
+            "manifest; repeatable"
+        ),
     )
     parser.add_argument(
         "--overlay-root",
@@ -344,8 +347,8 @@ def main() -> None:
         type=Path,
         metavar="PATH",
         help=(
-            "discover and watch prediction.json manifests for registered slides; "
-            "repeatable"
+            "discover and watch prediction.json and analysis.json manifests "
+            "for registered slides; repeatable"
         ),
     )
     parser.add_argument(

@@ -13,6 +13,7 @@ from pathlib import Path
 from tifffile import TiffFileError
 
 from ..io.tiff import file_signature
+from .analyses import ANALYSIS_SCHEMA
 from .detections import DetectionOverlay
 from .heatmaps import HeatmapOverlay
 from .overlays import IndexedOverlay, _manifest_path, load_overlay_manifest
@@ -32,11 +33,13 @@ class _Manifest:
 
 def _read_manifest(
     path: Path, signature: tuple[int, ...], aliases: Mapping[str, str]
-) -> _Manifest:
+) -> _Manifest | None:
     path = path.resolve()
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("overlay manifest must be a JSON object")
+    if payload.get("schema") == ANALYSIS_SCHEMA:
+        return None
     slide_id = manifest_slide_id(payload.get("slide_id"), aliases)
     overlay_id = valid_public_id(payload.get("overlay_id"), name="overlay ID")
     if payload.get("schema") == "wsi-patchkit-detection/v1":
@@ -73,7 +76,7 @@ class OverlayDirectoryScanner:
     ) -> None:
         self.paths = tuple(Path(path).expanduser().absolute() for path in paths)
         self.roots = tuple(Path(path).expanduser().absolute() for path in roots)
-        self._manifests: dict[Path, _Manifest] = {}
+        self._manifests: dict[Path, tuple[tuple[int, ...], _Manifest | None]] = {}
         self._loaded: dict[Path, tuple[tuple, Overlay]] = {}
         self._errors: dict[Path, str] = {}
         self._aliases: dict[str, str] = {}
@@ -119,10 +122,19 @@ class OverlayDirectoryScanner:
             previous = loaded.get(path)
             try:
                 signature = file_signature(path)
-                manifest = self._manifests.get(path)
-                if manifest is None or manifest.signature != signature:
+                cached = self._manifests.get(path)
+                if cached is None or cached[0] != signature:
                     manifest = _read_manifest(path, signature, self._aliases)
-                    self._manifests[path] = manifest
+                    self._manifests[path] = (signature, manifest)
+                else:
+                    manifest = cached[1]
+                if manifest is None:
+                    if previous is not None:
+                        old = previous[1]
+                        owners.pop((old.slide_id, old.overlay_id), None)
+                        del loaded[path]
+                    self._errors.pop(path, None)
+                    continue
                 key = (manifest.slide_id, manifest.overlay_id)
                 if manifest.slide_id not in slides:
                     if initial and path in self.paths:

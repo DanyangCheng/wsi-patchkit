@@ -47,6 +47,7 @@ from ..io.image import IMAGE_EXTENSIONS
 from ..tiles import TileRenderer, iiif_scale_factors
 from ..types import SlideMetadata, as_mpp
 from .access import FileAccess, namespace, private_directory
+from .analyses import AnalysisDirectoryScanner, AnalysisRegistry, SlideAnalysis
 from .auth import AdminAuth, install_auth
 from .crops import CropJobQueue, crop_output
 from .detections import DetectionOverlay, bounds
@@ -67,6 +68,7 @@ from .workers import TileWorkerPool
 _STATIC_DIR = Path(__file__).with_name("static")
 _LOGGER = logging.getLogger(__name__)
 _STATIC_ASSETS = {
+    "analyses.js": (_STATIC_DIR / "analyses.js").read_bytes(),
     "annotations.js": (_STATIC_DIR / "annotations.js").read_bytes(),
     "annotations.css": (_STATIC_DIR / "annotations.css").read_bytes(),
     "viewer-crops.js": (_STATIC_DIR / "viewer-crops.js").read_bytes(),
@@ -178,6 +180,7 @@ def _public_metadata(
     metadata: SlideMetadata,
     *,
     overlays: list[dict[str, object]] | None = None,
+    analyses: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     return {
         "id": slide_id,
@@ -196,6 +199,7 @@ def _public_metadata(
             for level in metadata.levels
         ],
         "overlays": overlays or [],
+        "analyses": analyses or [],
     }
 
 
@@ -287,6 +291,7 @@ def create_app(
         Mapping[str, IndexedOverlay | HeatmapOverlay | DetectionOverlay | str | Path],
     ]
     | None = None,
+    analyses: Mapping[str, Mapping[str, SlideAnalysis | str | Path]] | None = None,
     overlay_paths: Sequence[str | Path] = (),
     overlay_roots: Sequence[str | Path] = (),
     overlay_scan_interval: float = 5.0,
@@ -361,9 +366,18 @@ def create_app(
         manifest_slide_id_aliases=manifest_slide_id_aliases,
     )
     overlay_scanner = OverlayDirectoryScanner(overlay_paths, overlay_roots)
+    analysis_registry = AnalysisRegistry(
+        analyses,
+        slide_ids=tuple(registry),
+        manifest_slide_id_aliases=manifest_slide_id_aliases,
+    )
+    analysis_scanner = AnalysisDirectoryScanner(overlay_paths, overlay_roots)
     overlay_aliases = dict(manifest_slide_id_aliases or {})
     reserved_overlays = {
         (slide_id, layer.overlay_id) for slide_id, layer in overlay_registry
+    }
+    reserved_analyses = {
+        (slide_id, item.analysis_id) for slide_id, item in analysis_registry
     }
     if overlay_paths or overlay_roots:
         overlay_registry.replace_discovered(
@@ -371,6 +385,14 @@ def create_app(
                 registry,
                 aliases=overlay_aliases,
                 reserved=reserved_overlays,
+                initial=True,
+            )
+        )
+        analysis_registry.replace_discovered(
+            analysis_scanner.scan(
+                registry,
+                aliases=overlay_aliases,
+                reserved=reserved_analyses,
                 initial=True,
             )
         )
@@ -475,6 +497,7 @@ def create_app(
         app.state.file_access = file_access
     app.state.slide_registry = registry
     app.state.overlay_registry = overlay_registry
+    app.state.analysis_registry = analysis_registry
     app.state.overlay_renderer = overlay_renderer
     app.state.tile_renderer = renderer
     app.state.tile_workers = workers
@@ -576,17 +599,33 @@ def create_app(
         _, metadata = read_slide_metadata(source)
         overlay.validate_slide(metadata)
 
+    def scan_overlays():
+        slides_snapshot = dict(registry)
+        return (
+            overlay_scanner.scan(
+                slides_snapshot,
+                aliases=overlay_aliases,
+                reserved=reserved_overlays,
+                validate=validate_reloaded_overlay,
+            ),
+            analysis_scanner.scan(
+                slides_snapshot,
+                aliases=overlay_aliases,
+                reserved=reserved_analyses,
+            ),
+        )
+
     async def watch_overlays() -> None:
         while True:
             try:
-                snapshot = await discovery_workers.run(
-                    overlay_scanner.scan,
-                    dict(registry),
-                    aliases=overlay_aliases,
-                    reserved=reserved_overlays,
-                    validate=validate_reloaded_overlay,
+                overlay_snapshot, analysis_snapshot = await discovery_workers.run(
+                    scan_overlays
                 )
-                if overlay_registry.replace_discovered(snapshot):
+                overlay_changed = overlay_registry.replace_discovered(overlay_snapshot)
+                analysis_changed = analysis_registry.replace_discovered(
+                    analysis_snapshot
+                )
+                if overlay_changed or analysis_changed:
                     slide_events.notify()
             except (OSError, ValueError):
                 _LOGGER.exception("Unable to scan overlay directories")
@@ -965,7 +1004,10 @@ def create_app(
     def slide_record(request: Request, slide_id: str) -> dict[str, object]:
         record: dict[str, object] = {
             "id": slide_id,
-            "has_predictions": bool(overlay_registry.for_slide(slide_id)),
+            "has_predictions": bool(
+                overlay_registry.for_slide(slide_id)
+                or analysis_registry.for_slide(slide_id)
+            ),
         }
         if slide_id in uploaded_sources:
             uploaded = app.state.auth_store.uploaded(slide_id) if auth else None
@@ -1194,7 +1236,18 @@ def create_app(
         overlays = await metadata_workers.run(
             overlay_metadata, slide_id, mask_edit_owner(request)
         )
-        return _public_metadata(slide_id, metadata, overlays=overlays)
+        return _public_metadata(
+            slide_id,
+            metadata,
+            overlays=overlays,
+            analyses=analysis_metadata(slide_id),
+        )
+
+    def analysis_metadata(slide_id: str) -> list[dict[str, object]]:
+        return [
+            analysis.public_metadata()
+            for analysis in analysis_registry.for_slide(slide_id).values()
+        ]
 
     def overlay_metadata(slide_id: str, owner: str) -> list[dict[str, object]]:
         records = []
@@ -1213,6 +1266,14 @@ def create_app(
         source_for(slide_id)
         return await metadata_workers.run(
             overlay_metadata, slide_id, mask_edit_owner(request)
+        )
+
+    @app.get("/api/slides/{slide_id}/analyses", name="list_analyses")
+    async def list_analyses(slide_id: str) -> JSONResponse:
+        source_for(slide_id)
+        return JSONResponse(
+            analysis_metadata(slide_id),
+            headers={"Cache-Control": "no-store"},
         )
 
     def editable_overlay(

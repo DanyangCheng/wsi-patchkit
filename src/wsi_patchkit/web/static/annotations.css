@@ -62,8 +62,52 @@
 #annotation-controls[hidden],
 #annotation-mask-tools[hidden],
 #annotation-radius-control[hidden],
+#overlay-dock-body[hidden],
+#analysis-section[hidden],
 #overlay-list[hidden] {
   display: none;
+}
+
+.overlay-dock-body {
+  display: grid;
+  gap: 12px;
+}
+
+.dock-section {
+  border-top: 1px solid #29313d;
+  padding-top: 10px;
+}
+
+.dock-section > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #a9b9ca;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+
+.dock-section > summary::-webkit-details-marker {
+  display: none;
+}
+
+.dock-section > summary::before {
+  content: "▾";
+  margin-right: 6px;
+  color: #7ce8cc;
+}
+
+.dock-section:not([open]) > summary::before {
+  content: "▸";
+}
+
+.dock-section-count {
+  margin-left: auto;
+  color: #7f8da0;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 .annotation-dock-title,
